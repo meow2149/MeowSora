@@ -256,6 +256,18 @@ class Extensions {
     } catch (error) {
       await rm(root, { recursive: true, force: true })
 
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'ENOENT' &&
+        'path' in error &&
+        error.path === 'git'
+      ) {
+        throw Error('Install Git before adding or updating skills from GitHub repositories.', {
+          cause: error,
+        })
+      }
+
       throw error
     }
   }

@@ -142,6 +142,9 @@ running commands. Preserve the working folder chosen when the request was submit
 - Let bots read, search, create, edit, move, and delete files, run commands and tests, install dependencies,
   and use Git. The app adds no permission levels or per-operation approval prompts. Operating system and
   service permissions still apply.
+- Give bots one shell tool per platform. Use PowerShell on Windows, preferring PowerShell 7 over Windows
+  PowerShell, and Bash on macOS. Chat, file edits, command execution, and file recovery must work without
+  Git. Require Git only for Git operations, including status, diffs, and cloning GitHub skill repositories.
 - Let users browse files, preview text, open files externally, and inspect Git status and diffs. Show the
   command, working directory, output, exit status, and associated task when available.
 - Serialize tracked edits to the same path. Recheck the observed file contents before writing. If another

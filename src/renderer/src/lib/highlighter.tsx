@@ -21,6 +21,8 @@ const languages = {
 
   markdown: () => import('shiki/langs/markdown.mjs'),
 
+  powershell: () => import('shiki/langs/powershell.mjs'),
+
   python: () => import('shiki/langs/python.mjs'),
 
   sql: () => import('shiki/langs/sql.mjs'),
@@ -35,6 +37,8 @@ const languages = {
 const aliases: Record<string, keyof typeof languages> = {
   js: 'javascript',
   md: 'markdown',
+  ps1: 'powershell',
+  pwsh: 'powershell',
   py: 'python',
   sh: 'bash',
   shell: 'bash',

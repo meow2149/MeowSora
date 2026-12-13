@@ -540,6 +540,7 @@
   "Could not load Git changes. Check that Git is installed and the project is accessible.": "无法读取 Git 更改，请检查 Git 是否已安装，并确认项目可访问。",
   "This folder is not a Git repository.": "此文件夹不是 Git 仓库。",
   "Choose a GitHub skill folder.": "请选择一个 GitHub 技能目录。",
+  "Install Git before adding or updating skills from GitHub repositories.": "请先安装 Git，再从 GitHub 仓库添加或更新技能。",
   "Sign in cancelled.": "已取消登录。",
   "Snapshot limit": "已达到快照上限",
   "Unknown request": "未知请求",

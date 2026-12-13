@@ -16,14 +16,7 @@
 
 ## 安装
 
-打开 [GitHub 下载页面](https://github.com/meow2149/MeowSora/releases)，在 **Assets** 下找到适合你电脑的安装包。文件名中的 `<version>` 代表版本号。MeowSora 不支持 Linux。
-
-| 你的电脑              | 下载文件                       | 安装方法                                         |
-| --------------------- | ------------------------------ | ------------------------------------------------ |
-| 搭载 Apple 芯片的 Mac | `MeowSora-<version>-arm64.dmg` | 打开磁盘映像，把 MeowSora 拖入“应用程序”文件夹。 |
-| Windows x64 电脑      | `MeowSora-<version>-x64.exe`   | 双击安装包，按提示完成安装。                     |
-
-**Windows 用户**请在发布列表中查找带有 `.exe` 文件的版本。Windows 安装包完成签名后会单独发布。如果需要助手执行命令，请安装 [Git for Windows](https://gitforwindows.org/) 并启用 Bash。
+从 [GitHub Releases](https://github.com/meow2149/MeowSora/releases) 下载 MeowSora。搭载 Apple 芯片的 Mac 请选择 `.dmg`，Windows x64 请选择 `.exe`。
 
 你无需注册 MeowSora 账号。开始对话前，可以连接你常用的模型服务，也可以用 [Ollama](https://ollama.com/download) 或 [LM Studio](https://lmstudio.ai/download) 在电脑上运行本地模型。
 
@@ -89,7 +82,7 @@
 
 ## 从源码构建
 
-准备好 Git、Node.js 24.23 或更高版本，以及 [package.json](package.json) 中指定的 pnpm 版本。
+准备好 Node.js 24.23 或更高版本，以及 [package.json](package.json) 中指定的 pnpm 版本。
 
 ```sh
 git clone https://github.com/meow2149/MeowSora.git

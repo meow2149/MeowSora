@@ -16,16 +16,8 @@
 
 ## Installation
 
-Open [GitHub Releases](https://github.com/meow2149/MeowSora/releases). Under **Assets**, download the file
-for your computer. The version number appears in place of `<version>`. Linux is unsupported.
-
-| Computer               | Download                       | Install                                                |
-| ---------------------- | ------------------------------ | ------------------------------------------------------ |
-| Mac with Apple silicon | `MeowSora-<version>-arm64.dmg` | Open the disk image and drag MeowSora to Applications. |
-| Windows x64 PC         | `MeowSora-<version>-x64.exe`   | Double-click the installer and follow the prompts.     |
-
-**On Windows**, look for a release with an `.exe` file. Windows installers are published separately after
-signing. To let assistants run shell commands, install [Git for Windows](https://gitforwindows.org/) with Bash.
+Download MeowSora from [GitHub Releases](https://github.com/meow2149/MeowSora/releases).
+Choose the `.dmg` for a Mac with Apple silicon or the `.exe` for Windows x64.
 
 You don't need a MeowSora account. To start chatting, connect your preferred model service or run a model
 locally with [Ollama](https://ollama.com/download) or [LM Studio](https://lmstudio.ai/download).
@@ -113,7 +105,7 @@ include your operating system, app version, and steps to reproduce it. Remove pr
 
 ## Build from source
 
-Use Git, Node.js 24.23 or newer, and the pnpm version in [package.json](package.json).
+Use Node.js 24.23 or newer and the pnpm version in [package.json](package.json).
 
 ```sh
 git clone https://github.com/meow2149/MeowSora.git

@@ -13,9 +13,12 @@ MeowSora does not ship a Linux client. Local and CI test installers do not recei
 
 ## Set Up a Checkout
 
-Install Git, Node.js 24.23 or newer, and the pnpm version in the `packageManager` field of
-[package.json](../package.json). On Windows, install Git for Windows with Bash so bots can run shell
-commands. Use a graphical desktop for Electron and end-to-end tests.
+Install Node.js 24.23 or newer and the pnpm version in the `packageManager` field of
+[package.json](../package.json). Use a graphical desktop for Electron and end-to-end tests.
+
+Bots run commands with PowerShell on Windows and Bash on macOS. Windows uses PowerShell 7 when available
+and falls back to Windows PowerShell. Git is only required for Git operations, including cloning the
+repository, viewing Git changes, and installing or updating skills from GitHub repositories.
 
 Run these commands from the repository root. See [Build from source](../README.md#build-from-source)
 if you still need to clone the repository.

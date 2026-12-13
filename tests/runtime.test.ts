@@ -1,5 +1,5 @@
 import { assert, it, expect, onTestFinished, vi } from 'vitest'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Agents } from '../src/main/agents'
 import type { Store } from '../src/main/store'
@@ -10,6 +10,16 @@ import { newProfile } from '../src/shared/schema'
 import { createStore } from './fixtures'
 import { serveModel } from './local-api'
 import type { Responder } from './local-api'
+
+const windows = process.platform === 'win32'
+const shellTool = windows ? 'powershell' : 'bash'
+
+function useEmptyPath(directory: string) {
+  vi.stubEnv('PATH', directory)
+  onTestFinished(() => {
+    vi.unstubAllEnvs()
+  })
+}
 
 function fixture() {
   const { base, db, vault } = createStore()
@@ -353,21 +363,45 @@ it('selects a specialist in Auto, routes a Manual reply and accounts for routing
   expect(db.all('usage')).toHaveLength(3)
 })
 
-it('executes the Pi shell tool in the assigned project and recalls saved facts in a second chat', async () => {
+it('reports missing Git for Git changes and GitHub skills while local skills still install', async () => {
+  const { base, files, ext } = fixture()
+  const folder = join(base, 'example')
+
+  mkdirSync(folder)
+  useEmptyPath(folder)
+  writeFileSync(
+    join(folder, 'SKILL.md'),
+    '---\nname: example\ndescription: Local example\n---\nCheck files.',
+  )
+
+  await expect(files.git('main')).rejects.toThrow(/Git is installed/)
+  await expect(ext.install('https://github.com/example/skill')).rejects.toThrow(/Install Git/)
+  await expect(ext.install(folder)).resolves.toBe('example')
+})
+
+it('runs the platform shell without Git in the assigned project and recalls project memory', async () => {
   const { base, db, providers, agents } = fixture()
   const folder = join(base, 'Sample project')
 
   mkdirSync(folder)
   db.saveProfile({ ...db.get('profile', 'main'), folder })
 
+  useEmptyPath(folder)
+
+  const command = windows
+    ? 'Set-Content -LiteralPath marker.txt -Value workdir-ok -Encoding ascii -NoNewline; Get-Content marker.txt'
+    : 'printf workdir-ok > marker.txt && echo "$(<marker.txt)"'
+  let offeredTools: string[] = []
   let commandResult = ''
   let secondChat = ''
 
-  await localApi(providers, (n, body) => {
+  await localApi(providers, (n, body, tools) => {
     if (n === 1) {
+      offeredTools = tools
+
       return {
-        tool: 'bash',
-        args: { command: 'printf workdir-ok > marker.txt && cat marker.txt' },
+        tool: shellTool,
+        args: { command },
       }
     }
 
@@ -391,6 +425,7 @@ it('executes the Pi shell tool in the assigned project and recalls saved facts i
   })
 
   await finish(db, agents.send(db.all('thread')[0].id, 'Run the check and save a project preference'))
+  expect(offeredTools.filter((name) => name === 'bash' || name === 'powershell')).toEqual([shellTool])
   expect(readFileSync(join(folder, 'marker.txt'), 'utf8')).toBe('workdir-ok')
   expect(JSON.stringify(commandResult)).toContain('workdir-ok')
 
@@ -505,6 +540,42 @@ it('pins queued requests to their original model and drops cancelled messages fr
   expect(inputs[1]).toContain('First')
 })
 
+it('keeps the exit code and restorable edits when a shell command fails', async () => {
+  const { db, providers, agents, files } = fixture()
+  const thread = db.all('thread')[0].id
+  const command = windows
+    ? 'Set-Content -LiteralPath partial.txt -Value changed -Encoding ascii; exit 7'
+    : 'printf changed > partial.txt; exit 7'
+
+  await localApi(providers, (n) => {
+    if (n === 1) {
+      return {
+        tool: shellTool,
+        args: { command },
+      }
+    }
+
+    return 'The check failed.'
+  })
+
+  await finish(db, agents.send(thread, 'Run the check'))
+
+  const step = db
+    .all('message', thread)
+    .at(-1)
+    ?.trace?.find((entry) => entry.tool === shellTool)
+
+  expect(step).toMatchObject({
+    state: 'Failed',
+    exitCode: 7,
+    changes: [{ path: 'partial.txt' }],
+  })
+
+  assert.isDefined(step?.changes?.[0])
+  files.restore(step.changes[0].id)
+  expect(existsSync(join(db.workspace, 'partial.txt'))).toBe(false)
+})
+
 it('only retries an unfinished member and records shell exit and restorable changes once', async () => {
   const { db, providers, agents, files } = fixture()
   const bot = { ...newProfile(), name: 'Nova' }
@@ -534,8 +605,12 @@ it('only retries an unfinished member and records shell exit and restorable chan
     commands++
 
     return {
-      tool: 'bash',
-      args: { command: 'printf "checked\\n" >> run.txt' },
+      tool: shellTool,
+      args: {
+        command: windows
+          ? 'Add-Content -LiteralPath run.txt -Value "checked`n" -Encoding ascii -NoNewline'
+          : 'printf "checked\\n" >> run.txt',
+      },
     }
   })
 
@@ -552,7 +627,7 @@ it('only retries an unfinished member and records shell exit and restorable chan
   const result = db
     .all('message')
     .flatMap((m) => m.trace ?? [])
-    .find((step) => step.tool === 'bash')
+    .find((step) => step.tool === shellTool)
 
   assert.isDefined(result)
   assert.isDefined(result.changes?.[0])

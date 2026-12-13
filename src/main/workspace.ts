@@ -15,12 +15,11 @@ import { join, basename, extname, resolve, relative, isAbsolute, sep } from 'nod
 import { createPatch } from 'diff'
 import {
   createBashToolDefinition,
-  createLocalBashOperations,
   createEditToolDefinition,
+  createPowerShellToolDefinition,
   createReadToolDefinition,
   createWriteToolDefinition,
 } from '@earendil-works/pi-coding-agent'
-import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import type { Store } from './store'
 import { uid, scrub } from './store'
 import { maxAttachmentBytes } from '../shared/schema'
@@ -29,11 +28,12 @@ import type { Trace } from '../shared/schema'
 
 type FileSnapshot = Map<string, string | null>
 
-type ShellResult = Awaited<ReturnType<BashOperations['exec']>>
-
 type ShellInfo = Pick<Trace, 'exitCode' | 'changes' | 'tracking'>
 
 const exec = promisify(execFile)
+
+const createShellTool =
+  process.platform === 'win32' ? createPowerShellToolDefinition : createBashToolDefinition
 
 const maxTrackedFileBytes = 8 * 1024 * 1024
 
@@ -319,73 +319,53 @@ class Workspace {
       'Detected during this command. Restore covers small text files in this workspace. Hidden files, common build folders, binary files and external paths are excluded.'
   }
 
-  private async runCommand(
-    cwd: string,
-    task: string,
-    report: (info: ShellInfo) => void,
-    command: () => Promise<ShellResult>,
-  ) {
-    const info: ShellInfo = { exitCode: null }
-    const active = this.activeShells.get(cwd) ?? new Set<ShellInfo>()
-
-    this.activeShells.set(cwd, active)
-    active.add(info)
-
-    // Overlapping commands share a directory, so a diff cannot identify which command made an edit.
-    if (active.size > 1) {
-      this.overlap(cwd)
-    }
-
-    const before = info.tracking ? undefined : await shellSnapshot(cwd)
-
-    try {
-      const result = await command()
-
-      info.exitCode = result.exitCode
-
-      return result
-    } finally {
-      const after = before && !info.tracking ? await shellSnapshot(cwd) : undefined
-
-      active.delete(info)
-
-      if (!active.size) {
-        this.activeShells.delete(cwd)
-      }
-
-      if (before && after && !info.tracking) {
-        this.recordChanges(cwd, task, info, before, after)
-      } else {
-        info.tracking ??=
-          'This workspace exceeded the snapshot limits or could not be read. Inspect changes in the project.'
-      }
-
-      report(info)
-    }
-  }
-
   private shell(cwd: string, task: string, report: (id: string, info: ShellInfo) => void) {
-    const local = createLocalBashOperations()
-    const bash = createBashToolDefinition(cwd)
+    const tool = createShellTool(cwd)
 
-    return {
-      ...bash,
-      execute: (id, args, signal, update, ctx) => {
-        const tool = createBashToolDefinition(cwd, {
-          operations: {
-            exec: (command, directory, options) =>
-              this.runCommand(
-                cwd,
-                task,
-                (info) => report(id, info),
-                () => local.exec(command, directory, options),
-              ),
-          },
-        })
+    const execute: typeof tool.execute = async (id, ...args) => {
+      const info: ShellInfo = { exitCode: null }
+      const active = this.activeShells.get(cwd) ?? new Set<ShellInfo>()
 
-        return tool.execute(id, args, signal, update, ctx)
-      },
-    } satisfies typeof bash
+      this.activeShells.set(cwd, active)
+      active.add(info)
+
+      // Overlapping commands share a directory, so a diff cannot identify which command made an edit.
+      if (active.size > 1) {
+        this.overlap(cwd)
+      }
+
+      const before = info.tracking ? undefined : await shellSnapshot(cwd)
+
+      try {
+        const result = await tool.execute(id, ...args)
+        const output = result.structuredContent
+
+        if (output && typeof output === 'object' && 'exit_code' in output) {
+          info.exitCode = typeof output.exit_code === 'number' ? output.exit_code : null
+        }
+
+        return result
+      } finally {
+        const after = before && !info.tracking ? await shellSnapshot(cwd) : undefined
+
+        active.delete(info)
+
+        if (!active.size) {
+          this.activeShells.delete(cwd)
+        }
+
+        if (before && after && !info.tracking) {
+          this.recordChanges(cwd, task, info, before, after)
+        } else {
+          info.tracking ??=
+            'This workspace exceeded the snapshot limits or could not be read. Inspect changes in the project.'
+        }
+
+        report(id, info)
+      }
+    }
+
+    return { ...tool, execute }
   }
 
   trackEdits(cwd: string, task: string, record: (id: string) => void) {

@@ -96,6 +96,7 @@ const expressions: Record<string, ExpressionId> = {
   edit: 'fier',
   write: 'fier',
   bash: 'excite',
+  powershell: 'excite',
   delegate: 'curieux',
   Failed: 'triste',
   Completed: 'heureux',

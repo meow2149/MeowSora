@@ -660,6 +660,8 @@ class AgentSessions {
         model: selected.model,
         thinkingLevel: bot.thinking,
         sessionManager: SessionManager.inMemory(cwd),
+        // Workspace supplies tracked file and shell tools. Pi's defaults would also enable Bash on Windows.
+        noTools: 'builtin',
         customTools: [
           ...this.files.tools(cwd, task.id, changed, (id, info) => {
             const trace = message.trace.find((t) => t.id === id)

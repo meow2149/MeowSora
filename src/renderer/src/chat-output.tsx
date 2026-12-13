@@ -33,6 +33,8 @@ type CodeProps = {
   failed?: boolean
 }
 
+type ToolAction = [LucideIcon, string, string, string]
+
 function Code({ lang, value, title, compact = false, failed = false }: CodeProps) {
   const [wrap, setWrap] = useState(compact)
 
@@ -69,8 +71,7 @@ function Code({ lang, value, title, compact = false, failed = false }: CodeProps
   )
 }
 
-const tools: Record<string, [LucideIcon, string, string, string]> = {
-  bash: [Terminal, 'Run', 'Running', 'Ran'],
+const tools: Record<string, ToolAction> = {
   read: [FileText, 'Read', 'Reading', 'Read'],
   edit: [FilePen, 'Edit', 'Editing', 'Edited'],
   write: [FilePen, 'Write', 'Writing', 'Wrote'],
@@ -79,8 +80,20 @@ const tools: Record<string, [LucideIcon, string, string, string]> = {
   remember: [Brain, 'Save', 'Saving', 'Saved'],
 }
 
+function isShellTool(tool: string) {
+  return tool === 'bash' || tool === 'powershell'
+}
+
+function toolAction(tool: string): ToolAction {
+  if (isShellTool(tool)) {
+    return [Terminal, 'Run', 'Running', 'Ran']
+  }
+
+  return Object.hasOwn(tools, tool) ? tools[tool] : [Wrench, 'Use', 'Using', 'Used']
+}
+
 function toolTarget(tool: string, args: Record<string, unknown>) {
-  if (tool === 'bash' && typeof args.command === 'string') {
+  if (isShellTool(tool) && typeof args.command === 'string') {
     return args.command
   }
   if (typeof args.path === 'string') {
@@ -100,8 +113,8 @@ function toolTarget(tool: string, args: Record<string, unknown>) {
 }
 
 function ToolInput({ step, args }: { step: Step; args: Record<string, unknown> }) {
-  if (step.tool === 'bash' && typeof args.command === 'string' && Object.keys(args).length === 1) {
-    return <Code compact title={tr('Command')} lang="bash" value={args.command} />
+  if (isShellTool(step.tool) && typeof args.command === 'string' && Object.keys(args).length === 1) {
+    return <Code compact title={tr('Command')} lang={step.tool} value={args.command} />
   }
 
   if (step.tool === 'write' && typeof args.path === 'string' && typeof args.content === 'string') {
@@ -122,9 +135,7 @@ function toolDetails(step: Step) {
     // Truncated arguments may be incomplete JSON. Display the original input below.
   }
 
-  const [icon, verb, running, done] = Object.hasOwn(tools, step.tool)
-    ? tools[step.tool]
-    : ([Wrench, 'Use', 'Using', 'Used'] as const)
+  const [icon, verb, running, done] = toolAction(step.tool)
 
   const target = toolTarget(step.tool, args)
   let action = tr(done)
@@ -203,11 +214,11 @@ function TraceStep({
             compact
             title={failed ? tr('Error') : tr('Output')}
             failed={failed}
-            lang={step.tool === 'bash' ? 'ansi' : 'text'}
+            lang={isShellTool(step.tool) ? 'ansi' : 'text'}
             value={step.output}
           />
         )}
-        {step.tool === 'bash' && (
+        {isShellTool(step.tool) && (
           <p className="text-xs">
             {tr(step.tracking ?? 'No restorable snapshot was recorded for this command.')}
           </p>

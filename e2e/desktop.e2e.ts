@@ -7,6 +7,8 @@ test('private and group chat, mentions, usage and file restoration after restart
   const { page: p, data } = desktop
   const requests: string[] = []
   const groupReply = Promise.withResolvers<void>()
+  const windows = process.platform === 'win32'
+  const command = windows ? 'Get-Content -LiteralPath note.md' : 'cat note.md'
 
   const server = await serveModel(async (n, input) => {
     requests.push(input)
@@ -26,6 +28,13 @@ test('private and group chat, mentions, usage and file restoration after restart
         tool: 'write',
         args: { path: 'note.md', content: 'Completed file' },
         reasoning: 'Checking the target file.',
+      }
+    }
+
+    if (n === 5) {
+      return {
+        tool: windows ? 'powershell' : 'bash',
+        args: { command },
       }
     }
 
@@ -227,7 +236,7 @@ test('private and group chat, mentions, usage and file restoration after restart
     await button('New chat')
     await expect(restarted.getByRole('main').getByText('Acknowledged.', { exact: true })).toHaveCount(0)
     await button('Project files')
-    await restarted.getByLabel('Message', { exact: true }).fill('Write a note in note.md')
+    await restarted.getByLabel('Message', { exact: true }).fill('Write note.md and check it in the shell')
     await button('Send')
     await expect(restarted.getByRole('main').getByText('Created the note.', { exact: true })).toBeVisible()
     await expect(restarted.getByText('note.md', { exact: true })).toBeVisible()
@@ -241,7 +250,7 @@ test('private and group chat, mentions, usage and file restoration after restart
 
     const trace = restarted.locator('[data-slot=trace]').last()
 
-    await expect(trace.locator('[data-slot=trace-line]')).toHaveCount(2)
+    await expect(trace.locator('[data-slot=trace-line]')).toHaveCount(3)
 
     const thought = trace.getByRole('button', { name: /^Thought for/ })
 
@@ -249,6 +258,15 @@ test('private and group chat, mentions, usage and file restoration after restart
     await thought.click()
     await expect(trace.getByText('Checking the target file.')).toBeVisible()
     await thought.click()
+
+    const check = trace.getByRole('button', { name: 'Ran ' + command })
+
+    await expect(check).toContainText('Exit 0')
+    await check.click()
+    await expect(trace.getByText('Command', { exact: true })).toBeVisible()
+    await expect(trace.getByText('Completed file', { exact: true })).toBeVisible()
+    await expect(trace.getByText(/Detected during this command/)).toBeVisible()
+    await check.click()
 
     const code = restarted.locator('[data-slot=bubble-content] [data-slot=code-block]').last()
 
