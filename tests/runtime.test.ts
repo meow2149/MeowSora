@@ -238,7 +238,7 @@ it('creates a bot from a Pi tool call and assigns parallel tasks before a depend
   expect(db.all('usage')).toHaveLength(7)
 }, 15000)
 
-it('summarizes old messages, refreshes edited history, and meters the extra calls', async () => {
+it('refreshes the summary when older messages are added and meters the extra calls', async () => {
   const { db, providers, agents } = fixture()
   const thread = db.all('thread')[0].id
   const inputs: string[] = []
@@ -267,8 +267,14 @@ it('summarizes old messages, refreshes edited history, and meters the extra call
   await finish(db, agents.send(thread, 'Continue'))
   expect(inputs[1]).toContain('Previously discussed: frontend.')
   expect(db.get('message', 'old').text).toHaveLength(42008)
-  db.put('message', { ...earlier, text: 'server' + 'a'.repeat(42000) })
+  db.put('message', {
+    ...earlier,
+    id: 'oldest',
+    time: 0,
+    text: 'server',
+  })
   await finish(db, agents.send(thread, 'Continue again'))
+  expect(inputs[2]).toContain('server')
   expect(inputs[3]).toContain('Previously discussed: server.')
   expect(db.all('usage')).toHaveLength(4)
 })
@@ -312,13 +318,6 @@ it('pauses before a tool, resumes, then stops queued requests without executing 
   expect(db.all('usage')).toHaveLength(2)
   expect(db.all('change')).toHaveLength(1)
   expect(db.all('message').at(-1)?.text).toBe('Done')
-  agents.control(next, 'retry')
-
-  const retried = db.all('task').at(-1)
-
-  assert.isDefined(retried)
-  await finish(db, retried.id)
-  expect(calls).toBe(3)
 })
 
 it('selects a specialist in Auto, routes a Manual reply and accounts for routing separately', async () => {
@@ -356,7 +355,10 @@ it('selects a specialist in Auto, routes a Manual reply and accounts for routing
 
   expect(answer.bot).toBe(expert.id)
   expect(db.all('usage').map((u) => u.bot)).toEqual(['main', expert.id])
+
+  db.saveProfile({ ...newProfile(), name: 'Mio' })
   db.saveProfile({ ...g, mode: 'Manual' })
+  expect(() => agents.send(thread, '@Mio Check once more')).toThrow(/Mention a member/)
   expect(() => agents.send(thread, 'Check once more')).toThrow(/Mention a member/)
   await finish(db, agents.send(thread, 'Check once more', answer.id))
   expect(db.all('message', thread).at(-1)?.bot).toBe(expert.id)
@@ -576,7 +578,7 @@ it('keeps the exit code and restorable edits when a shell command fails', async 
   expect(existsSync(join(db.workspace, 'partial.txt'))).toBe(false)
 })
 
-it('only retries an unfinished member and records shell exit and restorable changes once', async () => {
+it('reports one failure after automatic retries and preserves work by other members', async () => {
   const { db, providers, agents, files } = fixture()
   const bot = { ...newProfile(), name: 'Nova' }
 
@@ -596,7 +598,9 @@ it('only retries an unfinished member and records shell exit and restorable chan
 
   await localApi(providers, (_, body) => {
     if (body.includes('You are Nova in MeowSora')) {
-      return ++attempts === 1 ? '' : 'Recovered.'
+      attempts++
+
+      return { status: 503, error: 'Service unavailable' }
     }
     if (body.includes('tool_calls')) {
       return 'Checked.'
@@ -617,12 +621,15 @@ it('only retries an unfinished member and records shell exit and restorable chan
   const thread = db.all('thread', group.id)[0]
   const key = agents.send(thread.id, '@everyone do one check')
 
-  await expect.poll(() => db.get('task', key).status).toBe('Failed')
+  await expect.poll(() => db.get('task', key).status, { timeout: 10000 }).toBe('Failed')
+  expect(attempts).toBe(3)
   expect(commands).toBe(1)
-  agents.control(key, 'retry')
-  await finish(db, key)
-  expect(attempts).toBe(2)
-  expect(commands).toBe(1)
+
+  const replies = db.all('message', thread.id).filter((message) => message.bot)
+
+  expect(replies).toHaveLength(2)
+  expect(replies.find((message) => message.bot === bot.id)?.error).toContain('Service unavailable')
+  expect(replies.find((message) => message.bot === 'main')?.text).toContain('Checked.')
 
   const result = db
     .all('message')
@@ -640,7 +647,6 @@ it('only retries an unfinished member and records shell exit and restorable chan
   expect(readFileSync(path, 'utf8')).toBe('checked\n')
   files.restore(result.changes[0].id)
   expect(() => readFileSync(path)).toThrow()
-  expect(() => agents.control(key, 'retry')).toThrow(/already completed/)
 }, 15000)
 
 it('preserves protected MCP fields without returning the values to the editor', async () => {

@@ -97,7 +97,7 @@ class Store {
       this.ensureThreads()
 
       // A task may have changed files before the process stopped. Mark it interrupted
-      // so the user can review those changes before deciding whether to retry.
+      // so the user can review any changes without repeating completed actions.
       const interrupted = new Set<string>()
 
       for (const task of this.all('task')) {
@@ -118,7 +118,7 @@ class Store {
               ...message,
               trace,
               status: undefined,
-              error: 'Interrupted when the app closed. Check completed actions before retrying.',
+              error: 'Interrupted when the app closed. Review the completed actions.',
             })
           }
         }

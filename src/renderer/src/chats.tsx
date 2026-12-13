@@ -1,6 +1,6 @@
 import type { Task, Attachment as FileData, Profile, Message as ChatMessage } from '@shared/schema'
 import { activeTask, maxAttachmentBytes, maxAttachmentCount, modelKey } from '@shared/schema'
-import { routeMessage } from '@shared/routing'
+import { groupMembers, routeMessage } from '@shared/routing'
 import { tr } from '@shared/i18n'
 import { useCallback, useRef, useState, useEffect, useLayoutEffect, useMemo } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
@@ -11,7 +11,6 @@ import {
   ListChecks,
   Folder,
   FolderOpen,
-  LoaderCircle,
   Pencil,
   Plus,
   Square,
@@ -32,6 +31,7 @@ import {
   MessageScrollerContent,
   MessageScrollerItem,
   MessageScrollerButton,
+  useMessageScroller,
 } from '@/components/ui/message-scroller'
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from '@/components/ui/input-group'
 import { ProfileFace } from './face'
@@ -99,11 +99,12 @@ function useGroupMentions(
   input: RefObject<HTMLTextAreaElement | null>,
   reply?: ChatMessage,
 ) {
-  const {
-    members: people,
-    ranges,
-    recipients,
-  } = useMemo(() => routeMessage(owner, profiles, text, reply), [owner, profiles, text, reply])
+  // Keep the roster stable while typing so past messages don't reparse their Markdown.
+  const people = useMemo(() => groupMembers(owner, profiles), [owner, profiles])
+  const { ranges, recipients } = useMemo(
+    () => routeMessage(owner, people, text, reply),
+    [owner, people, text, reply],
+  )
 
   useLayoutEffect(() => {
     // Electron supports native highlights inside textareas. Keep editing, IME and scrolling native.
@@ -248,6 +249,50 @@ function ChatHeader({ active }: { active?: Task }) {
   )
 }
 
+function ChatMessages({
+  messages,
+  people,
+  reply,
+}: {
+  messages: ChatMessage[]
+  people: Profile[]
+  reply: (message: ChatMessage) => void
+}) {
+  const { scrollToEnd } = useMessageScroller()
+  const previousCount = useRef(messages.length)
+
+  useLayoutEffect(() => {
+    const start = previousCount.current
+    previousCount.current = messages.length
+
+    // A send can arrive in the same render as the first bot update. Only a new
+    // outgoing message should resume following after the reader scrolls away.
+    if (messages.length > start && messages.slice(start).some((message) => !message.bot)) {
+      scrollToEnd()
+    }
+  }, [messages, scrollToEnd])
+
+  return (
+    <MessageScroller className="flex-1">
+      <MessageScrollerViewport className="scrollbar-gutter-both pt-2 pb-6">
+        <MessageScrollerContent className="mx-auto w-full max-w-(--conversation-width) gap-0">
+          {messages.map((message) => (
+            <MessageScrollerItem
+              key={message.id}
+              id={'message-' + message.id}
+              messageId={message.id}
+              className="pt-3"
+            >
+              <MessageRow message={message} people={people} reply={reply} />
+            </MessageScrollerItem>
+          ))}
+        </MessageScrollerContent>
+      </MessageScrollerViewport>
+      <MessageScrollerButton />
+    </MessageScroller>
+  )
+}
+
 function Chat({ docked }: { docked: boolean }) {
   const { data, owner, thread } = room()
 
@@ -309,10 +354,13 @@ function Chat({ docked }: { docked: boolean }) {
     [saveDraft],
   )
 
-  // Delegated steps belong to the same request and must not inflate the queue count.
-  const jobs = data.tasks.filter((task) => task.thread === thread.id && activeTask(task.status))
-  const active = jobs.find((t) => t.id === t.root && t.status !== 'Queued')
-  const queued = jobs.filter((t) => t.id === t.root && t.status === 'Queued').length
+  const active = data.tasks.find(
+    (task) =>
+      task.thread === thread.id &&
+      task.id === task.root &&
+      task.status !== 'Queued' &&
+      activeTask(task.status),
+  )
 
   const group = owner.kind === 'group'
   const { people, recipients } = useGroupMentions(owner, data.profiles, text, input, quote)
@@ -538,42 +586,26 @@ function Chat({ docked }: { docked: boolean }) {
       <ChatHeader active={active} />
       <div
         className={cn(
-          'flex min-h-0 flex-1 flex-col overflow-hidden bg-workspace [--conversation-width:clamp(1440px,65vw,1920px)] [--face-edge:var(--workspace)]',
+          '@container flex min-h-0 flex-1 flex-col overflow-hidden bg-workspace [--face-edge:var(--workspace)]',
+          '[--conversation-width:min(var(--container-4xl),100cqw_-_1.5rem)]',
           !sidebar && 'rounded-l-[14px]',
           !docked && 'rounded-r-[14px]',
         )}
       >
         {messages.length ? (
           <MessageScrollerProvider autoScroll>
-            <MessageScroller className="flex-1">
-              <MessageScrollerViewport className="px-3 pt-2 pb-6">
-                <MessageScrollerContent className="mx-auto w-full max-w-(--conversation-width) gap-0">
-                  {messages.map((message) => (
-                    <MessageScrollerItem
-                      key={message.id}
-                      id={'message-' + message.id}
-                      messageId={message.id}
-                      className="pt-3"
-                      scrollAnchor={!message.bot}
-                    >
-                      <MessageRow message={message} people={people} reply={replyTo} />
-                    </MessageScrollerItem>
-                  ))}
-                </MessageScrollerContent>
-              </MessageScrollerViewport>
-              <MessageScrollerButton />
-            </MessageScroller>
+            <ChatMessages messages={messages} people={people} reply={replyTo} />
           </MessageScrollerProvider>
         ) : (
           <EmptyChat />
         )}
-        <div className="relative mx-auto w-full max-w-[calc(var(--conversation-width)+24px)] shrink-0 px-1.5 pb-1.5">
+        <div className="relative mx-auto w-full max-w-(--conversation-width) shrink-0 pb-1.5">
           {!!matches.length && (
             <div
               role="listbox"
               id="suggestions"
               aria-label={tr('Suggestions')}
-              className="absolute bottom-full left-1.5 z-10 mb-1 flex max-h-[min(30vh,240px)] max-w-[90%] min-w-56 flex-col overflow-auto rounded-xl border bg-popover p-1 shadow-lg"
+              className="absolute bottom-full left-0 z-10 mb-1 flex max-h-[min(30vh,240px)] max-w-[90%] min-w-56 flex-col overflow-auto rounded-xl border bg-popover p-1 shadow-lg"
             >
               {matches.map((x, i) => (
                 <button
@@ -606,36 +638,6 @@ function Chat({ docked }: { docked: boolean }) {
             >
               {tr('Original message unavailable · Remove reply')}
             </button>
-          )}
-          {active && (
-            <div className="mb-2 flex items-center gap-2 px-2 text-xs">
-              {active.status !== 'Paused' && <LoaderCircle className="size-3 animate-spin" />}
-              <button
-                className="min-w-0 flex-1 truncate text-left"
-                onClick={() => page('Tasks')}
-                title={active.title}
-              >
-                {tr(active.status)} · {data.profiles.find((profile) => profile.id === active.bot)?.name}{' '}
-                {queued > 0 && ' · ' + tr('{count} queued', { count: queued })} · {active.title}
-              </button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  run(
-                    call('control', {
-                      id: active.id,
-                      op: active.status === 'Paused' ? 'resume' : 'pause',
-                    }),
-                  )
-                }
-              >
-                {active.status === 'Paused' ? tr('Resume') : tr('Pause')}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => run(call('stopAll', thread.id))}>
-                {tr('Stop all')}
-              </Button>
-            </div>
           )}
           {quote && (
             <div className="mx-2.5 mb-1.5 flex items-center gap-2 rounded-xl border border-pane-divider bg-surface py-1.5 pr-2 pl-3 text-xs text-muted-foreground">

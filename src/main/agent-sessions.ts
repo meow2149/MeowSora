@@ -317,12 +317,12 @@ class AgentSessions {
     let offset = 0
     let summary = ''
 
+    // An import can add older messages to a chat that already has a summary.
     if (previous && previous.hash === hash(previous.offset)) {
       offset = previous.offset
       summary = previous.text
     }
 
-    // Bind each compacted prefix to the actual messages. Edits invalidate it without losing history.
     while (past.length - offset + summary.length > budget) {
       await waitUntilResumed(work.flow)
       signal.throwIfAborted()
@@ -361,9 +361,7 @@ class AgentSessions {
       const notes = answer.content.find((part) => part.type === 'text')?.text.trim()
 
       if (!notes || answer.stopReason === 'error') {
-        throw Error(
-          answer.errorMessage || 'Could not summarize earlier messages. Retry or open a new chat.',
-        )
+        throw Error(answer.errorMessage || 'Could not summarize earlier messages. Open a new chat.')
       }
 
       offset = end

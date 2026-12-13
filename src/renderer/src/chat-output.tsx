@@ -1,5 +1,7 @@
 import { tr } from '@shared/i18n'
 import { useState } from 'react'
+import type { ComponentProps } from 'react'
+import { cn } from 'cn'
 import { Brain, FileDiff, FilePen, FileText, Pencil, Terminal, Users, WrapText, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Trace as Step } from '@shared/schema'
@@ -29,13 +31,22 @@ type CodeProps = {
   lang: string
   value: string
   title?: string
-  compact?: boolean
+  layout?: 'default' | 'bubble' | 'compact'
   failed?: boolean
 }
 
 type ToolAction = [LucideIcon, string, string, string]
 
-function Code({ lang, value, title, compact = false, failed = false }: CodeProps) {
+type ActivityLineProps = {
+  icon: LucideIcon
+  title: string
+  status?: ComponentProps<typeof TraceLine>['status']
+  exitCode?: Step['exitCode']
+}
+
+function Code({ lang, value, title, layout = 'default', failed = false }: CodeProps) {
+  const compact = layout === 'compact'
+  const bubble = layout === 'bubble'
   const [wrap, setWrap] = useState(compact)
 
   const lines = useHighlightedCode(value, lang)
@@ -44,10 +55,15 @@ function Code({ lang, value, title, compact = false, failed = false }: CodeProps
     <CodeBlock
       size={compact ? 'sm' : 'default'}
       variant={failed ? 'destructive' : 'default'}
-      className="select-text"
+      className={cn(
+        'select-text',
+        bubble && 'rounded-[inherit] border-0 text-[13px] ring-inset dark:bg-transparent',
+      )}
     >
-      <CodeBlockHeader>
-        <CodeBlockTitle>{title || lang || tr('Code')}</CodeBlockTitle>
+      <CodeBlockHeader className={bubble ? 'pt-2.5' : undefined}>
+        <CodeBlockTitle className={bubble ? 'text-xs text-muted-foreground' : undefined}>
+          {title || lang || tr('Code')}
+        </CodeBlockTitle>
         <CodeBlockActions>
           <Button
             variant="ghost"
@@ -62,7 +78,7 @@ function Code({ lang, value, title, compact = false, failed = false }: CodeProps
           <CodeBlockCopyButton value={value} />
         </CodeBlockActions>
       </CodeBlockHeader>
-      <CodeBlockContent wrap={wrap} className={compact ? 'max-h-64' : undefined}>
+      <CodeBlockContent wrap={wrap} className={cn(compact && 'max-h-64', bubble && 'pb-2.5 leading-5')}>
         {lines.map((line, i) => (
           <CodeBlockLine key={i}>{line}</CodeBlockLine>
         ))}
@@ -114,16 +130,21 @@ function toolTarget(tool: string, args: Record<string, unknown>) {
 
 function ToolInput({ step, args }: { step: Step; args: Record<string, unknown> }) {
   if (isShellTool(step.tool) && typeof args.command === 'string' && Object.keys(args).length === 1) {
-    return <Code compact title={tr('Command')} lang={step.tool} value={args.command} />
+    return <Code layout="compact" title={tr('Command')} lang={step.tool} value={args.command} />
   }
 
   if (step.tool === 'write' && typeof args.path === 'string' && typeof args.content === 'string') {
     return (
-      <Code compact title={args.path} lang={args.path.split('.').pop() || 'text'} value={args.content} />
+      <Code
+        layout="compact"
+        title={args.path}
+        lang={args.path.split('.').pop() || 'text'}
+        value={args.content}
+      />
     )
   }
 
-  return <Code compact title={tr('Input')} lang="json" value={step.input} />
+  return <Code layout="compact" title={tr('Input')} lang="json" value={step.input} />
 }
 
 function toolDetails(step: Step) {
@@ -155,6 +176,25 @@ function toolDetails(step: Step) {
   }
 }
 
+function ActivityLine({ icon: Icon, title, status, exitCode }: ActivityLineProps) {
+  return (
+    <TraceLine
+      className="min-h-6 gap-1.5 text-[13px] leading-5 data-[status=pending]:opacity-100"
+      status={status}
+    >
+      <TraceIcon>
+        <Icon className="size-3.5" />
+      </TraceIcon>
+      <TraceTitle title={title}>{title}</TraceTitle>
+      {exitCode != null && (
+        <TraceDescription className="text-xs text-muted-foreground">
+          {tr('Exit {code}', { code: exitCode })}
+        </TraceDescription>
+      )}
+    </TraceLine>
+  )
+}
+
 function TraceStep({
   step,
   folder,
@@ -166,29 +206,22 @@ function TraceStep({
 }) {
   if (step.kind === 'reasoning') {
     const ms = step.durationMs ?? 0
+    const title =
+      ms < 1000 ? tr('Thought for <1s') : tr('Thought for {seconds}s', { seconds: Math.round(ms / 1000) })
 
     return (
       <TraceCollapsible>
         <TraceCollapsibleTrigger>
-          <TraceLine>
-            <TraceIcon>
-              <Brain />
-            </TraceIcon>
-            <TraceTitle>
-              {ms < 1000
-                ? tr('Thought for <1s')
-                : tr('Thought for {seconds}s', { seconds: Math.round(ms / 1000) })}
-            </TraceTitle>
-          </TraceLine>
+          <ActivityLine icon={Brain} title={title} />
         </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent className="max-h-64 overflow-auto whitespace-pre-wrap select-text">
+        <TraceCollapsibleContent className="mt-1 max-h-64 overflow-auto pl-3.5 whitespace-pre-wrap wrap-anywhere select-text">
           {step.output}
         </TraceCollapsibleContent>
       </TraceCollapsible>
     )
   }
 
-  const { icon: Icon, title, args } = toolDetails(step)
+  const { icon, title, args } = toolDetails(step)
   const changeId = step.change
   const failed = step.state === 'Failed'
   const progress = step.state === 'Running' ? 'running' : undefined
@@ -196,22 +229,19 @@ function TraceStep({
   return (
     <TraceCollapsible>
       <TraceCollapsibleTrigger>
-        <TraceLine status={failed ? 'error' : progress}>
-          <TraceIcon>
-            <Icon />
-          </TraceIcon>
-          <TraceTitle title={title}>{title}</TraceTitle>
-          {step.exitCode != null && (
-            <TraceDescription>{tr('Exit {code}', { code: step.exitCode })}</TraceDescription>
-          )}
-        </TraceLine>
+        <ActivityLine
+          icon={icon}
+          title={title}
+          status={failed ? 'error' : progress}
+          exitCode={step.exitCode}
+        />
       </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent className="flex flex-col items-start gap-2 select-text">
+      <TraceCollapsibleContent className="mt-1 flex flex-col items-start gap-2 pl-3.5 wrap-anywhere select-text">
         {folder && <p className="text-xs">{folder}</p>}
         {step.input && <ToolInput step={step} args={args} />}
         {step.output && (
           <Code
-            compact
+            layout="compact"
             title={failed ? tr('Error') : tr('Output')}
             failed={failed}
             lang={isShellTool(step.tool) ? 'ansi' : 'text'}
@@ -263,15 +293,16 @@ function ActivityTrace({
   }
 
   return (
-    <Trace className="mb-1.5">
+    <Trace className="gap-0.5 text-[13px]">
       {steps?.map((step) => (
         <TraceStep key={step.id} step={step} folder={folder} showChange={showChange} />
       ))}
       {busy && status && (
-        <TraceLine status={status === 'Paused' ? 'pending' : 'running'}>
-          <TraceIcon>{status === 'Writing' ? <Pencil /> : <Brain />}</TraceIcon>
-          <TraceTitle>{tr(status)}</TraceTitle>
-        </TraceLine>
+        <ActivityLine
+          icon={status === 'Writing' ? Pencil : Brain}
+          title={tr(status)}
+          status={status === 'Paused' ? 'pending' : 'running'}
+        />
       )}
     </Trace>
   )

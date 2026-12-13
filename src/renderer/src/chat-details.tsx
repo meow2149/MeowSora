@@ -1,5 +1,6 @@
 import { tr } from '@shared/i18n'
 import type { Result } from '@shared/ipc'
+import { groupMembers } from '@shared/routing'
 import { useEffect, useState } from 'react'
 import { motion } from 'motion/react'
 import { cn } from 'cn'
@@ -118,7 +119,7 @@ function Detail({ overlay }: { overlay: boolean }) {
 
   const used = useApp((s) => s.messages.findLast((message) => message.bot)?.memories)
 
-  const people = data.profiles.filter((profile) => owner.members.includes(profile.id))
+  const people = groupMembers(owner, data.profiles)
 
   return (
     <motion.aside

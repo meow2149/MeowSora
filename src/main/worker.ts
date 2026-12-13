@@ -5,7 +5,6 @@ import { Vault, Providers } from './providers'
 import { Extensions } from './extensions'
 import { Workspace } from './workspace'
 import { createChatTransfer } from './chat-transfer'
-import { activeTask } from '../shared/schema'
 import { Agents } from './agents'
 import { errorText } from './agent-sessions'
 import type { Event, Method, Request, Result, WorkerCommand, WorkerMessage } from '../shared/ipc'
@@ -99,31 +98,7 @@ const handlers: Handlers = {
 
   send: (input) => agents.send(input.thread, input.text, input.reply, input.files),
 
-  retry: (id) => agents.retry(id),
-
-  deleteMessage: (id) => {
-    const message = db.get('message', id)
-
-    if (message.task && activeTask(db.get('task', message.task).status)) {
-      throw Error('Stop the task before deleting this message.')
-    }
-
-    db.remove('message', id)
-  },
-
-  editMessage: ({ id, text }) => {
-    const message = db.get('message', id)
-
-    if (message.bot) {
-      throw Error('Only your own messages can be edited.')
-    }
-
-    db.put('message', { ...message, text })
-  },
-
   control: (input) => agents.control(input.id, input.op),
-
-  stopAll: (thread) => agents.stopAll(thread),
 
   settings: (preferences) => {
     db.put('settings', preferences, 'app')

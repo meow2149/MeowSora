@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 
 type Reply =
   | string
+  | { status: number; error: string }
   | {
       tool: string
       args: object
@@ -27,6 +28,13 @@ async function serveModel(respond: Responder) {
     const tools = JSON.parse(input).tools?.map((t: { function: { name: string } }) => t.function.name) ?? []
     const n = ++calls
     const answer = await respond(n, input, tools)
+
+    if (typeof answer === 'object' && 'error' in answer) {
+      res.writeHead(answer.status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: answer.error } }))
+
+      return
+    }
 
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
 

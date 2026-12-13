@@ -119,18 +119,10 @@ const commands = {
     reply: id.optional(),
     files: ids.max(maxAttachmentCount),
   }),
-  editMessage: z.object({
-    id,
-    text: z.string().trim().min(1),
-  }),
-  deleteMessage: id,
-
-  retry: id,
   control: z.object({
     id,
-    op: z.enum(['pause', 'resume', 'stop', 'retry']),
+    op: z.enum(['pause', 'resume', 'stop']),
   }),
-  stopAll: id,
 
   settings: prefs,
   catalog: z.null(),

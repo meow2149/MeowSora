@@ -14,6 +14,7 @@ type Props = {
   value: Avatar
   size?: number
   mood?: string
+  working?: boolean
   variant?: 'default' | 'cluster' | 'message'
   phase?: number
 }
@@ -110,22 +111,12 @@ const expressions: Record<string, ExpressionId> = {
   Running: 'attentif',
 }
 
-// Keep one row of dots outside the animated SVG and any group outline filters.
-function ThinkingDots({
-  mood,
-  size,
-  color,
-  className,
-}: {
-  mood?: string
-  size: number
-  color?: string
-  className?: string
-}) {
-  if (mood !== 'Thinking' && mood !== 'Connecting' && mood !== 'Running') {
-    return null
-  }
+function isThinking(mood?: string) {
+  return mood === 'Thinking' || mood === 'Connecting' || mood === 'Running'
+}
 
+// Keep one row of dots outside the animated SVG and any group outline filters.
+function ThinkingDots({ size, color, className }: { size: number; color?: string; className?: string }) {
   return (
     <span
       data-slot="thinking-dots"
@@ -284,6 +275,7 @@ const Face = memo(function Face({
   value,
   size = 38,
   mood = 'Idle',
+  working = isThinking(mood),
   variant = 'default',
   phase = 0,
 }: Props) {
@@ -335,19 +327,22 @@ const Face = memo(function Face({
           ref={host}
           className={cn(
             'inline-grid size-full place-items-center [&>svg]:overflow-visible',
-            variant === 'default' ? 'scale-110 [&>svg]:size-full' : '[&>svg]:size-[128%]',
-            variant === 'message' && '[&>svg]:-translate-y-1',
-            cluster && '[&>svg]:-translate-y-[11%]',
+            variant === 'default' && 'scale-110 [&>svg]:size-full',
+            variant === 'message' && '[&>svg]:size-full [&>svg]:scale-155',
+            cluster && '[&>svg]:size-[128%] [&>svg]:-translate-y-[11%]',
             cluster && !flat && '[&>svg]:scale-[1.15]',
           )}
         />
       )}
-      {!cluster && (
+      {!cluster && working && (
         <ThinkingDots
-          mood={mood}
           size={size}
           color={color}
-          className={cn(photo && '-top-1.5', !photo && size < 40 && '-top-0.5')}
+          className={cn(
+            photo && '-top-1.5',
+            !photo && size < 40 && '-top-0.5',
+            variant === 'message' && 'top-full mt-1',
+          )}
         />
       )}
     </span>
@@ -397,7 +392,7 @@ function ProfileFace({
       style={{ width: size, height: size }}
     >
       {count === 0 && <UsersRound className="text-muted-foreground" />}
-      <ThinkingDots mood={mood} size={size} className={cells === 2 ? 'top-[10%]' : '-top-1'} />
+      {isThinking(mood) && <ThinkingDots size={size} className={cells === 2 ? 'top-[10%]' : '-top-1'} />}
       {cells > 1 && (
         <svg aria-hidden width="0" height="0" className="absolute">
           <defs>

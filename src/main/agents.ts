@@ -1,13 +1,13 @@
 import { existsSync } from 'node:fs'
 import { selectedModel, activeTask } from '../shared/schema'
-import type { Event } from '../shared/ipc'
+import type { Event, Request } from '../shared/ipc'
 import type { Profile, Task } from '../shared/schema'
 import type { Store } from './store'
 import { uid } from './store'
 import type { Providers } from './providers'
 import type { Workspace } from './workspace'
 import type { Extensions } from './extensions'
-import { routeMessage } from '../shared/routing'
+import { groupMembers, routeMessage } from '../shared/routing'
 import { maxDelegationDepth, AgentSessions, output, errorText, waitUntilResumed } from './agent-sessions'
 import type { Step, Work, Flow } from './agent-sessions'
 
@@ -68,11 +68,8 @@ class Agents {
       throw Error('Reply must belong to this chat.')
     }
 
-    const {
-      recipients: bots,
-      members,
-      automatic,
-    } = routeMessage(owner, this.db.all('profile'), text, quote)
+    const members = groupMembers(owner, this.db.all('profile'))
+    const { recipients: bots, automatic } = routeMessage(owner, members, text, quote)
 
     if (!text.trim() && !fileIds.length) {
       throw Error('Enter a message.')
@@ -160,107 +157,9 @@ class Agents {
     return root
   }
 
-  retry(key: string) {
-    const message = this.db.get('message', key)
-    const task = this.db.get('task', message.task)
-
-    this.control(task.id, 'retry')
-  }
-
-  private retryTask(task: Task) {
-    const { id } = task
-    const root = this.db.get('task', task.root)
-
-    if (activeTask(root.status) || this.flows.has(task.root)) {
-      throw Error('This task is still active.')
-    }
-
-    const request = this.db.get('message', task.request)
-
-    const children = this.db
-      .all('task', task.thread)
-      .filter((job) => job.root === task.root && job.id !== task.root)
-
-    if (!children.length) {
-      if (task.parent) {
-        throw Error('This assignment belongs to a previous run. Retry the original task.')
-      }
-
-      this.send(
-        task.thread,
-        request.text,
-        request.reply,
-        request.attachments?.map((attachment) => attachment.id),
-      )
-
-      return
-    }
-
-    if (task.status === 'Completed') {
-      throw Error('This step already completed.')
-    }
-
-    // Keep stable IDs and dependency edges. A failed enclosing step with subtasks
-    // must not issue the delegation again.
-    const jobs = children.filter(
-      (c) => c.status !== 'Completed' && !children.some((b) => b.parent === c.id),
-    )
-
-    const selected = new Set([id])
-
-    for (const child of children) {
-      if (child.parent && selected.has(child.parent)) {
-        selected.add(child.id)
-      }
-    }
-
-    const recovery = jobs
-      .filter((c) => id === root.id || selected.has(c.id))
-      .sort((a, b) => (a.depends?.length ?? 0) - (b.depends?.length ?? 0))
-      .map((c) => c.id)
-
-    if (!recovery.length) {
-      throw Error('All assigned steps completed. Ask for a new summary in chat.')
-    }
-
-    const thread = this.db.get('thread', task.thread)
-    const owner = this.db.get('profile', thread.owner)
-    const bindings = this.modelBindings(owner.members.map((member) => this.db.get('profile', member)))
-    const connections = this.db.all('connection')
-
-    for (const c of jobs.filter((c) => recovery.includes(c.id))) {
-      if (!owner.members.includes(c.bot)) {
-        throw Error('A member is no longer in this group.')
-      }
-
-      selectedModel(connections, bindings[c.bot])
-
-      if (c.depends?.some((d) => !recovery.includes(d) && this.db.get('task', d).status !== 'Completed')) {
-        throw Error('Retry the preceding steps first.')
-      }
-    }
-
-    this.db.put('task', {
-      ...root,
-      recovery,
-      bindings,
-      status: 'Queued',
-      result: undefined,
-    })
-
-    this.changed()
-    void this.drain(task.thread)
-  }
-
-  control(id: string, op: 'stop' | 'pause' | 'resume' | 'retry') {
+  control(id: string, op: Request<'control'>['data']['op']) {
     const task = this.db.get('task', id)
     const flow = this.flows.get(task.root)
-
-    if (op === 'retry') {
-      this.retryTask(task)
-
-      return
-    }
 
     if (!activeTask(task.status)) {
       return
@@ -308,14 +207,6 @@ class Agents {
     } as const
 
     this.status(this.db.get('task', task.root), statuses[op])
-  }
-
-  stopAll(thread?: string) {
-    for (const task of this.db.all('task', thread)) {
-      if (task.id === task.root && activeTask(task.status)) {
-        this.control(task.id, 'stop')
-      }
-    }
   }
 
   async shutdown() {
@@ -460,15 +351,13 @@ class Agents {
       return db.get('profile', key)
     }
 
-    const bots = task.recovery
-      ? [assistant(this.db.get('task', task.recovery[0]).bot)]
-      : task.recipients.map(assistant)
+    const bots = task.recipients.map(assistant)
 
     if (!bots.length) {
       throw Error('No group member is available.')
     }
 
-    if (task.automatic && !task.recovery) {
+    if (task.automatic) {
       bots[0] = await this.sessions.choose(task, owner, bots[0], request, flow)
       task.bot = bots[0].id
       this.db.put('task', task)
@@ -487,10 +376,7 @@ class Agents {
 
     let result: string
 
-    if (task.recovery) {
-      result = await this.recover(run, task.recovery)
-      task.recovery = undefined
-    } else if (bots.length > 1) {
+    if (bots.length > 1) {
       result = (
         await this.delegate(
           run,
@@ -520,62 +406,6 @@ class Agents {
     }
 
     this.status(task, cancelled ? 'Cancelled' : 'Completed', result.slice(-resultLimit))
-  }
-
-  private async recover(work: Work, ids: string[]) {
-    const reports: string[] = []
-
-    for (const id of ids) {
-      await waitUntilResumed(work.flow)
-
-      const step = this.db.get('task', id)
-
-      if (step.status === 'Completed') {
-        continue
-      }
-
-      const deps = step.depends?.map((d) => this.db.get('task', d)) ?? []
-
-      if (deps.some((d) => d.status !== 'Completed')) {
-        continue
-      }
-
-      const bot = this.db.get('profile', step.bot)
-      const prior = deps.map((d) => this.db.get('profile', d.bot).name + ': ' + d.result).join('\n')
-
-      if (!work.owner.members.includes(bot.id)) {
-        throw Error('A member is no longer in this group.')
-      }
-
-      step.bindings = work.task.bindings
-      step.started = true
-      this.status(step, 'Running')
-
-      try {
-        const answer = await this.sessions.turn(
-          {
-            ...work,
-            bot,
-            task: step,
-            ancestry: [work.task.bot],
-          },
-          prior,
-        )
-
-        this.status(step, 'Completed', answer.text.slice(-resultLimit))
-        reports.push(bot.name + ': ' + answer.text)
-      } catch (error) {
-        this.status(
-          step,
-          work.flow.stop.signal.aborted || this.db.get('task', id).status === 'Cancelled'
-            ? 'Cancelled'
-            : 'Failed',
-          errorText(error),
-        )
-      }
-    }
-
-    return reports.join('\n')
   }
 
   private async delegate(work: Work, steps: Step[], broadcast = false) {
@@ -612,7 +442,6 @@ class Agents {
 
       const child: Task = {
         ...task,
-        recovery: undefined,
         recipients: [target.id],
         automatic: false,
         started: false,

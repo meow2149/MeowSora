@@ -39,7 +39,7 @@ work and review the changes in the same conversation.
 | **Work directly on a project**      | Choose a folder. Ask an assistant to find code, edit files, run commands, or test a change. Attach files and screenshots for context.           |
 | **Give assistants different roles** | Give each assistant its own instructions, model, and tools. Mix online and local models in one group.                                           |
 | **Split a task across a group**     | Let a coordinator assign work, let the app pick a specialist, or choose who replies with `@name`. Independent tasks can run in parallel.        |
-| **Review and control the work**     | Inspect commands, test output, and file changes in chat. Open **Tasks** to pause, resume, stop, or retry unfinished steps.                      |
+| **Review and control the work**     | Inspect commands, test output, and file changes in chat. Open **Tasks** to pause, resume, or stop work.                                         |
 | **Keep chats separate**             | Start several chats with the same assistant. Use **Memory** to save preferences for one assistant, a group, a project, or everyone.             |
 | **Add tools and instructions**      | Use **Skills** for reusable instructions and **MCP** to connect tools. Website browsing requires a Playwright MCP server you set up and assign. |
 | **Track model usage**               | See token usage by day and model in **Usage**, with cost estimates when pricing is available.                                                   |

@@ -2,7 +2,7 @@ import { snapshot, call, run, useApp, openChat, time } from './state'
 import { tr } from '@shared/i18n'
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { ChevronRight, Pause, Play, RotateCcw, Square } from 'lucide-react'
+import { ChevronRight, Pause, Play, Square } from 'lucide-react'
 import { cn } from 'cn'
 import type { Task } from '@shared/schema'
 import { ProfileFace } from './face'
@@ -44,16 +44,7 @@ function Tasks({ thread }: { thread?: string }) {
     const children = byParent.get(task.id) ?? []
     const completed = children.filter((child) => child.status === 'Completed').length
 
-    const root = tasks.find((candidate) => candidate.id === task.root)
     const running = activeTask(task.status)
-    const retry =
-      !running &&
-      (!root || !activeTask(root.status)) &&
-      task.status !== 'Completed' &&
-      (!children.length ||
-        tasks.some(
-          (step) => step.root === task.root && step.id !== task.root && step.status !== 'Completed',
-        ))
 
     return (
       <section
@@ -94,14 +85,6 @@ function Tasks({ thread }: { thread?: string }) {
               icon={Square}
               label={task.status === 'Queued' ? tr('Cancel queued task') : tr('Stop')}
               onClick={() => run(call('control', { id: task.id, op: 'stop' }))}
-            />
-          )}
-          {retry && (
-            <Icon
-              size="icon-sm"
-              icon={RotateCcw}
-              label={children.length ? tr('Retry incomplete steps') : tr('Retry')}
-              onClick={() => run(call('control', { id: task.id, op: 'retry' }))}
             />
           )}
         </div>

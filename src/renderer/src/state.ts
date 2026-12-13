@@ -164,6 +164,8 @@ function navigate(direction: 'back' | 'forward') {
   run(openChat(id, undefined, true))
 }
 
+let messageRequest = 0
+
 async function openChat(id: string, anchor?: string, navigating = false) {
   const current = state()
 
@@ -189,11 +191,23 @@ async function openChat(id: string, anchor?: string, navigating = false) {
     search: false,
   })
 
+  const request = ++messageRequest
+
   await call('active', id)
 
-  if (state().thread !== id || !(await reload())) {
+  if (request !== messageRequest) {
     return
   }
+
+  const messages = await call('thread', id)
+
+  // Switching away and back can leave two requests for the same chat in flight.
+  // Only the newest response may replace the visible messages.
+  if (request !== messageRequest || id !== state().thread) {
+    return
+  }
+
+  patch({ messages })
 
   if (anchor) {
     // Wait for React and the scroller to lay out the new message list.
@@ -219,24 +233,6 @@ function revealMessage(thread: string, anchor: string) {
       duration: 1400,
     })
   }
-}
-
-let messageRequest = 0
-
-async function reload() {
-  const id = state().thread
-  const request = ++messageRequest
-  const messages = await call('thread', id)
-
-  // Switching away and back can leave two requests for the same chat in flight.
-  // Only the newest response may replace the visible messages.
-  if (request !== messageRequest || id !== state().thread) {
-    return false
-  }
-
-  patch({ messages })
-
-  return true
 }
 
 function showProfile(id: string) {
@@ -341,7 +337,6 @@ export {
   refresh,
   navigate,
   openChat,
-  reload,
   showProfile,
   newChat,
   edit,

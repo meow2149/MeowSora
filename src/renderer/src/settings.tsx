@@ -338,7 +338,7 @@ function Preferences({ tab, width }: { tab: Page; width: number }) {
       <section
         aria-labelledby="settings-section"
         key={tab}
-        className="flex min-h-0 min-w-0 flex-col gap-5 overflow-y-auto rounded-r-[14px] bg-workspace px-[max(1.5rem,calc((100%_-_912px)/2))] pt-5 pb-6 text-sm [--muted:var(--accent)] [--face-edge:var(--workspace)]"
+        className="flex min-h-0 min-w-0 flex-col gap-5 overflow-y-auto rounded-r-[14px] bg-workspace px-[max(1.5rem,calc((100%_-_912px)/2))] pt-5 pb-6 text-sm [--face-edge:var(--workspace)]"
       >
         <h2 id="settings-section" className="shrink-0 text-xl font-semibold tracking-tight">
           {tr(tab)}

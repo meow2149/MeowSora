@@ -74,6 +74,7 @@ function Icon({
   icon: Icon,
   size = 'icon',
   label,
+  tooltipSide,
   onClick,
   active,
   disabled,
@@ -82,6 +83,7 @@ function Icon({
   icon: LucideIcon
   size?: 'icon' | 'icon-xs' | 'icon-sm'
   label: string
+  tooltipSide?: 'top' | 'bottom'
   onClick?: () => void
   active?: boolean
   disabled?: boolean
@@ -103,7 +105,7 @@ function Icon({
       >
         <Icon />
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent side={tooltipSide}>{label}</TooltipContent>
     </Tooltip>
   )
 }

@@ -1,11 +1,182 @@
 import { test, expect } from './fixtures'
+import type { Page } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { serveModel } from '../tests/local-api'
 
+async function connectLocalModel(page: Page, baseUrl: string) {
+  await page.getByRole('button', { name: 'Connect model', exact: true }).click()
+  await page.getByRole('button', { name: 'OpenAI-compatible API', exact: true }).click()
+  await page.getByLabel('Base URL', { exact: true }).fill(baseUrl)
+  await page.getByLabel('Authentication', { exact: true }).click()
+  await page.getByRole('option', { name: 'No authentication' }).click()
+  await page.getByLabel('Model ID', { exact: true }).fill('local')
+  await expect(page.getByRole('button', { name: 'Test connection' })).toBeEnabled()
+  await page.getByRole('button', { name: 'Save connection', exact: true }).click()
+  await expect(page.getByText('Add provider', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+}
+
+test('sending a follow-up keeps the previous exchange in view when the chat fits', async ({ desktop }) => {
+  const { page } = desktop
+  const server = await serveModel((request) => `Reply ${request}`)
+
+  try {
+    await connectLocalModel(page, server.baseUrl)
+
+    const message = page.getByLabel('Message', { exact: true })
+    const log = page.getByRole('log')
+
+    await message.fill('First question')
+    await message.press('Enter')
+    await expect(log.getByText('Reply 1')).toBeInViewport()
+
+    await message.fill('Follow-up question')
+    await message.press('Enter')
+    await expect(log.getByText('Reply 2')).toBeInViewport()
+    await expect(log.getByText('First question')).toBeInViewport()
+  } finally {
+    server.close()
+  }
+})
+
+test('sending resumes following replies until the reader scrolls away again', async ({ desktop }) => {
+  const { page } = desktop
+  const reply = Promise.withResolvers<string>()
+  const details = 'More details.\n\n'.repeat(60)
+  const server = await serveModel((request) =>
+    request === 2 ? reply.promise : details + `Answer ${request}`,
+  )
+
+  try {
+    await connectLocalModel(page, server.baseUrl)
+
+    const message = page.getByLabel('Message', { exact: true })
+    const log = page.getByRole('log')
+    const viewport = page.getByRole('region', { name: 'Messages' })
+
+    await message.fill('First question')
+    await message.press('Enter')
+    await expect(log.getByText('Answer 1')).toBeInViewport()
+
+    await viewport.press('Home')
+    await expect(log.getByText('First question')).toBeInViewport()
+    await message.fill('Follow-up question')
+    await message.press('Enter')
+    await expect(log.getByText('Follow-up question')).toBeInViewport()
+
+    await viewport.press('Home')
+    await expect(log.getByText('First question')).toBeInViewport()
+    reply.resolve('Answer 2')
+    await expect(log.getByText('Answer 2')).toBeAttached()
+    await expect(log.getByText('First question')).toBeInViewport()
+
+    await message.fill('Latest question')
+    await message.press('Enter')
+    await expect(log.getByText('Answer 3')).toBeInViewport()
+  } finally {
+    reply.resolve('')
+    server.close()
+  }
+})
+
+test('a failed request shows its error without a manual retry in chat or Tasks', async ({ desktop }) => {
+  const { page } = desktop
+  const server = await serveModel(() => '')
+
+  try {
+    await connectLocalModel(page, server.baseUrl)
+
+    const message = page.getByLabel('Message', { exact: true })
+    const log = page.getByRole('log')
+
+    await message.fill('Check the project')
+    await message.press('Enter')
+    await expect(log.getByText('The model returned no content.')).toBeVisible()
+    await expect(log.getByRole('button', { name: /retry/i })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Tasks', exact: true }).click()
+
+    const tasks = page.getByRole('main', { name: 'Settings' })
+
+    await expect(tasks.getByText('Failed', { exact: true })).toBeVisible()
+    await expect(tasks.getByRole('button', { name: /retry/i })).toHaveCount(0)
+  } finally {
+    server.close()
+  }
+})
+
+test('a mixed reply groups prose and gives wide tables and code separate scrollable bubbles', async ({
+  desktop,
+}) => {
+  const { page } = desktop
+  const path = 'folder/'.repeat(40)
+  const columns = Array.from({ length: 12 }, (_, i) => 'Example column ' + i)
+  const table = [columns, columns.map(() => '---'), columns].map((row) => row.join(' | ')).join('\n')
+  const answer = [
+    'Here are the results.',
+    'The `path` column is long.',
+    table,
+    'Full path below.',
+    '~~~text\n' + path + '\n~~~',
+    '~~~text\n~~~',
+    'Done.',
+  ].join('\n\n')
+  const server = await serveModel(() => answer)
+
+  try {
+    await connectLocalModel(page, server.baseUrl)
+
+    const message = page.getByLabel('Message', { exact: true })
+    const log = page.getByRole('log')
+
+    await message.fill('Show the table and path')
+    await message.press('Enter')
+
+    const reply = log.locator('[data-slot=message][data-align=start]')
+    const bubbles = reply.locator('[data-slot=bubble]')
+
+    await expect(bubbles).toHaveCount(6)
+    await expect(bubbles.first()).toContainText('Here are the results.')
+    await expect(bubbles.first().locator('code')).toHaveText('path')
+    await expect(bubbles.nth(1).getByRole('table')).toBeVisible()
+    await expect(bubbles.nth(2)).toHaveText('Full path below.')
+    await expect(bubbles.nth(4).locator('pre')).toHaveText('')
+    await expect(bubbles.last()).toHaveText('Done.')
+    await expect(reply.locator('[data-slot=message-footer]')).toHaveCount(1)
+    await expect(reply.getByRole('button', { name: 'Reply', exact: true })).toHaveCount(1)
+
+    const pathBubble = bubbles.nth(3)
+    const code = pathBubble.locator('pre')
+
+    await expect(code).toHaveText(path)
+
+    function edges(element: Element) {
+      const { left, right } = element.getBoundingClientRect()
+
+      return { left, right }
+    }
+
+    const composer = page.locator('main [data-slot=input-group]')
+
+    expect(await log.evaluate(edges)).toEqual(await composer.evaluate(edges))
+
+    function overflows(element: Element) {
+      return element.scrollWidth > element.clientWidth
+    }
+
+    expect(await log.evaluate(overflows)).toBe(false)
+    expect(await code.evaluate(overflows)).toBe(true)
+    await pathBubble.getByRole('button', { name: 'Wrap lines' }).click()
+    await expect.poll(() => code.evaluate(overflows)).toBe(false)
+  } finally {
+    server.close()
+  }
+})
+
 test('private and group chat, mentions, usage and file restoration after restart', async ({ desktop }) => {
   const { page: p, data } = desktop
   const requests: string[] = []
+  const privateReply = Promise.withResolvers<void>()
   const groupReply = Promise.withResolvers<void>()
   const windows = process.platform === 'win32'
   const command = windows ? 'Get-Content -LiteralPath note.md' : 'cat note.md'
@@ -14,6 +185,8 @@ test('private and group chat, mentions, usage and file restoration after restart
     requests.push(input)
 
     if (n === 1) {
+      await privateReply.promise
+
       return 'Acknowledged.'
     }
 
@@ -46,18 +219,16 @@ test('private and group chat, mentions, usage and file restoration after restart
       return p.getByRole('button', { name, exact: true }).click()
     }
 
+    async function expectRunningComposer() {
+      const chat = p.getByRole('main')
+
+      await expect(chat.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled()
+      await expect(chat.getByRole('button', { name: /^(Running · |Pause$|Stop all$)/ })).toHaveCount(0)
+    }
+
     const message = p.getByLabel('Message', { exact: true })
 
-    await click('Connect model')
-    await click('OpenAI-compatible API')
-    await p.getByLabel('Base URL', { exact: true }).fill(server.baseUrl)
-    await p.getByLabel('Authentication', { exact: true }).click()
-    await p.getByRole('option', { name: 'No authentication' }).click()
-    await p.getByLabel('Model ID', { exact: true }).fill('local')
-    await expect(p.getByRole('button', { name: 'Test connection' })).toBeEnabled()
-    await click('Save connection')
-    await expect(p.getByText('Add provider', { exact: true })).toBeVisible()
-    await p.keyboard.press('Escape')
+    await connectLocalModel(p, server.baseUrl)
     await click('Chat menu')
     await p.getByRole('menuitem', { name: 'Bot settings' }).click()
 
@@ -72,7 +243,25 @@ test('private and group chat, mentions, usage and file restoration after restart
     await expect(p.getByRole('dialog')).toHaveCount(0)
     await message.fill('A private message')
     await message.press('Enter')
+    await expectRunningComposer()
+    privateReply.resolve()
     await expect(p.getByRole('main').getByText('Acknowledged.', { exact: true })).toBeVisible()
+
+    const footers = p.getByRole('log').locator('[data-slot=message-footer]')
+
+    await expect(footers).toHaveCount(2)
+    for (const actions of await footers.all()) {
+      const buttons = actions.getByRole('button')
+
+      await expect(buttons).toHaveCount(2)
+      await expect(buttons.first()).toHaveAccessibleName('Copy')
+      await expect(buttons.last()).toHaveAccessibleName('Reply')
+
+      const iconsEnd = await buttons.last().evaluate((button) => button.getBoundingClientRect().right)
+      const timeStart = await actions.locator('time').evaluate((time) => time.getBoundingClientRect().left)
+
+      expect(timeStart).toBeGreaterThan(iconsEnd)
+    }
 
     const first = p.locator('[data-slot="message"][data-align="end"]').first()
     const footer = first.locator('[data-slot="message-footer"]')
@@ -120,6 +309,7 @@ test('private and group chat, mentions, usage and file restoration after restart
     const thinking = p.locator('[data-slot=trace-line][data-status=running]').first()
 
     await expect(thinking).toHaveText('Thinking')
+    await expectRunningComposer()
 
     const avatar = p.locator('[data-slot="message-avatar"]').first()
     const dots = avatar.locator('[data-slot=thinking-dots]')
@@ -127,20 +317,28 @@ test('private and group chat, mentions, usage and file restoration after restart
     await expect(dots.locator('> span')).toHaveCount(3)
     await expect(p.locator('main header [data-slot=thinking-dots]')).toHaveCount(1)
 
-    const loadingBox = (await avatar.boundingBox())!
-    const dotsBox = (await dots.boundingBox())!
+    function bounds(element: Element) {
+      const { x, y, width, height } = element.getBoundingClientRect()
+
+      return { x, y, width, height }
+    }
+
+    const loadingBox = await avatar.evaluate(bounds)
+    const dotsBox = await dots.evaluate(bounds)
 
     expect(dotsBox.x + dotsBox.width / 2).toBeCloseTo(loadingBox.x + loadingBox.width / 2)
-    expect(dotsBox.y).toBeGreaterThanOrEqual(loadingBox.y)
+    expect(dotsBox.y).toBeGreaterThan(loadingBox.y + loadingBox.height / 2)
     await p.emulateMedia({ reducedMotion: 'no-preference' })
     await expect(dots.locator('span').first()).toHaveCSS('animation-name', 'thinking-dot')
     await p.emulateMedia({ reducedMotion: 'reduce' })
     await expect(dots.locator('span').first()).toHaveCSS('animation-name', 'none')
     await p.emulateMedia({ reducedMotion: null })
+    await click('Details')
     await click('Pause')
     await expect(p.locator('[data-slot=thinking-dots]')).toHaveCount(0)
     await click('Resume')
     await expect(dots).toBeVisible()
+    await click('Close panel')
     groupReply.resolve()
     await expect(p.getByRole('main').getByText('Acknowledged.', { exact: true })).toHaveCount(2)
     await expect(thinking).toHaveCount(0)
@@ -151,12 +349,29 @@ test('private and group chat, mentions, usage and file restoration after restart
     await expect(outgoing.locator('[data-slot=mention]')).toHaveText(['@everyone', '@Nova'])
     await expect(incoming.locator('[data-slot=mention]')).toHaveText(['@Nova', '@Sora'])
     await expect(incoming.locator('strong [data-slot=mention]')).toHaveText('@Nova')
+
+    function colors(element: Element) {
+      const { backgroundColor, color } = getComputedStyle(element)
+
+      return { backgroundColor, color }
+    }
+
+    for (const selector of ['[data-slot=bubble-content]', '[data-slot=mention]']) {
+      const replyColors = await incoming.locator(selector).first().evaluate(colors)
+
+      expect(await outgoing.locator(selector).first().evaluate(colors)).toEqual(replyColors)
+    }
+
     await expect(dots).toHaveCount(0)
-    expect(await avatar.boundingBox()).toEqual(loadingBox)
-    expect(loadingBox.x + loadingBox.width).toBeLessThanOrEqual((await incoming.boundingBox())!.x)
-    expect(loadingBox.y).toBeCloseTo(
-      (await p.locator('[data-slot=message-header]').first().boundingBox())!.y,
-    )
+    expect(await avatar.evaluate(bounds)).toEqual(loadingBox)
+
+    const nameBox = await p.locator('[data-slot=message-header] span').first().evaluate(bounds)
+    const bubbleBox = await incoming.evaluate(bounds)
+
+    expect(nameBox.y).toBeCloseTo(loadingBox.y)
+    expect(nameBox.x).toBeCloseTo(bubbleBox.x)
+    expect(bubbleBox.x - loadingBox.x - loadingBox.width).toBeCloseTo(8)
+    expect(bubbleBox.y).toBeCloseTo(loadingBox.y + loadingBox.height / 2)
     await p.locator('[data-slot=message]').last().hover()
     await p.getByRole('button', { name: 'Reply', exact: true }).last().click()
     await message.fill('Review the attachment')
@@ -292,6 +507,7 @@ test('private and group chat, mentions, usage and file restoration after restart
       })
     }
   } finally {
+    privateReply.resolve()
     groupReply.resolve()
     server.close()
   }

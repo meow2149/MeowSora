@@ -53,17 +53,17 @@ function parseMentions(members: Profile[], text: string) {
   }
 }
 
+function groupMembers(owner: Profile, profiles: Profile[]) {
+  return owner.kind === 'group' ? profiles.filter((profile) => owner.members.includes(profile.id)) : []
+}
+
 // The composer and worker use the same priority order. Explicit mentions override
 // the quoted author, and the group mode applies only when neither selects a member.
-function routeMessage(owner: Profile, profiles: Profile[], text: string, reply?: Pick<Message, 'bot'>) {
-  const members =
-    owner.kind === 'group' ? profiles.filter((profile) => owner.members.includes(profile.id)) : []
-
+function routeMessage(owner: Profile, members: Profile[], text: string, reply?: Pick<Message, 'bot'>) {
   const { targets, ranges } = parseMentions(members, text)
 
   if (owner.kind === 'bot') {
     return {
-      members,
       ranges,
       recipients: [owner],
       automatic: false,
@@ -72,7 +72,6 @@ function routeMessage(owner: Profile, profiles: Profile[], text: string, reply?:
 
   if (targets.length) {
     return {
-      members,
       ranges,
       recipients: targets,
       automatic: false,
@@ -83,7 +82,6 @@ function routeMessage(owner: Profile, profiles: Profile[], text: string, reply?:
 
   if (quoted) {
     return {
-      members,
       ranges,
       recipients: [quoted],
       automatic: false,
@@ -93,11 +91,10 @@ function routeMessage(owner: Profile, profiles: Profile[], text: string, reply?:
   const recipients = owner.mode === 'Manual' ? [] : members.filter((member) => member.id === owner.lead)
 
   return {
-    members,
     ranges,
     recipients,
     automatic: owner.mode === 'Auto',
   }
 }
 
-export { parseMentions, routeMessage }
+export { groupMembers, parseMentions, routeMessage }

@@ -81,7 +81,6 @@ type Task = {
   request: string
   folder: string
   depends?: string[]
-  recovery?: string[]
   started: boolean
   automatic: boolean
   recipients: string[]

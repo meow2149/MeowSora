@@ -80,12 +80,14 @@ must leave background work running. Require active work to stop before deleting 
 
 - Accept text, pasted images, and files selected or dropped into the composer. Allow attachments without
   a caption. Explain how to fix a missing file or a model that cannot accept an image.
-- Support quoted replies within the same chat, editing user messages, copying, deletion, regeneration,
-  and retry. Keep queued messages distinguishable from active work.
+- Show copy and reply actions to the left of the timestamp on user and bot messages. Keep quoted replies
+  within the same chat. Distinguish queued messages from active work.
+- Show a final request error after any automatic retries. Keep partial replies and tool output visible.
+  Show only the error and timestamp when there is no content. Keep failed requests read-only in Tasks.
 - Render streaming Markdown, highlighted code, copy controls, and expandable tool traces. Show a reasoning
   summary only when the model supplies a public one. Otherwise show the current activity.
 - Summarize older context when a conversation approaches the model's limit. Keep the original messages
-  readable. An edit that changes summarized history must invalidate the affected summary.
+  readable. Reuse a summary only while the history it covers is unchanged.
 
 ## Group Collaboration
 
@@ -120,14 +122,14 @@ test results, and remaining issues in the original chat.
 
 ### Task Controls and Recovery
 
-| User action or event       | Required outcome                                                                                                            |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Send while busy            | Queue the request in its chat. Other chats can continue independently.                                                      |
-| Cancel a queued request    | Never execute it or include it in future model context.                                                                     |
-| Pause and resume           | Hold new steps while paused. Show the actual state of in-flight tools. Continue from the next eligible step.                |
-| Stop one task or the group | Stop dispatching work and request cancellation of active operations. Identify anything that could not stop.                 |
-| Retry group work           | Keep completed results. Retry unfinished assignments in dependency order without repeating completed actions.               |
-| Unexpected exit            | Record unfinished work as interrupted. Restore available output on launch and wait for the user to decide whether to retry. |
+| User action or event       | Required outcome                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Send while busy            | Queue the request in its chat. Other chats can continue independently.                                       |
+| Cancel a queued request    | Never execute it or include it in future model context.                                                      |
+| Pause and resume           | Hold new steps while paused. Show the actual state of in-flight tools. Continue from the next eligible step. |
+| Stop one task or the group | Stop dispatching work and request cancellation of active operations. Identify anything that could not stop.  |
+| Group assignment failure   | Keep completed results and report the failure. Skip dependent steps and let independent work finish.         |
+| Unexpected exit            | Mark unfinished work as interrupted. Restore available output on launch without repeating completed actions. |
 
 **Tasks** shows active, queued, paused, waiting, failed, and interrupted work, along with group assignments.
 Link each entry to its conversation. Keep completed ordinary replies in chat history. Cancellation leaves
@@ -252,8 +254,12 @@ MCP servers assigned.
 - Use a neutral light or dark palette with distinct window chrome and content surfaces. Retain brand and
   avatar colors. Reveal timestamps and message actions on hover or keyboard focus without moving the text.
   Use the creation time for empty chats. Show transient notifications at the lower right.
-- Align bot messages left and user messages right. Align member avatars with the bottom of each group message.
-  Expand the composer for wrapped lines and attachments. Put file attachment on the left and send or stop
+- Align bot messages left and user messages right. In groups, align the top of the avatar with the name
+  line and center activity dots below the avatar. Align names, tool records, errors, and bubble edges.
+- Group consecutive prose into a single bubble. Give each top-level table and code block its own bubble
+  in reading order. Preserve nested lists and quotations. Allow wide tables and unwrapped code to scroll
+  independently. Share one set of message actions and one timestamp across the reply.
+- Expand the composer for wrapped lines and attachments. Put file attachment on the left and send or stop
   on the right. Keep model and working folder selection in settings. Highlight valid mentions in blue.
 
 ### Visual Measurements
@@ -268,7 +274,9 @@ changes size.
 | Sidebar              | 8 px outer gutters, search and create controls on one row, 1 px pane divider |
 | Contact rows         | 62 px high with 46 px avatars and 4 px between rows                          |
 | Message list         | 8 px top, 12 px sides, 24 px bottom, 12 px before each independent message   |
-| Group message avatar | 36 px column with an 8 px gap to the bubble                                  |
+| Group message avatar | 36 px with an 8 px gap to the bubble                                         |
+| Group member name    | Regular 12 px type on a 16 px line, 2 px above the first block               |
+| Chat bubbles         | 12 px corner radius for users and bots, 6 px between bubbles in one reply    |
 | Composer             | 48 px high for a single line without attachments                             |
 
 ### Avatars and Motion
@@ -322,7 +330,7 @@ checks define observable outcomes for release review.
 | Configure and restart      | A saved model choice, avatar, language, and theme survive a restart of the same build. A missing provider gives a recovery action.                   |
 | Switch chats               | Two chats with one bot keep separate history and drafts. A running task continues when the user opens another chat.                                  |
 | Route group messages       | All three modes resolve the intended recipients. Mentions match highlighting. Quoted replies and broadcasts never cause duplicate dispatch.          |
-| Delegate and retry         | Independent assignments can overlap. A dependent step waits for its inputs. Retrying a failed assignment leaves completed work untouched.            |
+| Delegate work              | Independent assignments can overlap. A dependent step waits for its inputs. A failed assignment leaves completed work untouched.                     |
 | Pause, cancel, and recover | Pausing holds new work. A cancelled queued request never reaches a model. An interrupted command stays visible without running again.                |
 | Edit and restore           | A tracked edit shows a diff and can be restored. A later external change survives a restore attempt.                                                 |
 | Connect tools              | An assigned Skill and MCP tool work. Disconnecting releases the service. Missing browser tools leave other tasks usable.                             |
