@@ -1,0 +1,299 @@
+import { test, expect } from './fixtures'
+import { writeFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+test('keeps the group draft and sidebar state while navigating settings in a narrow window', async ({
+  desktop,
+}) => {
+  const { app, page: p, data } = desktop
+
+  function button(name: string) {
+    return p.getByRole('button', { name, exact: true })
+  }
+
+  const dialog = p.getByRole('dialog')
+
+  function escape() {
+    return p.keyboard.press('Escape')
+  }
+
+  await button('Hide sidebar').waitFor()
+
+  const rail = p.getByRole('navigation', { name: 'MeowSora' })
+
+  function destination(name: string) {
+    return rail.getByRole('button', { name, exact: true })
+  }
+
+  const agents = destination('Agents')
+
+  await expect(agents).toHaveAttribute('aria-current', 'page')
+  await expect(button('Create')).toHaveAttribute('data-variant', 'secondary')
+
+  const sora = button('Sora')
+  const stamp = sora.locator('time')
+
+  await p.mouse.move(400, 300)
+  await expect(stamp).toBeHidden()
+  await expect(async () => {
+    await sora.hover()
+    await expect(stamp).toBeVisible({ timeout: 600 })
+  }).toPass({ timeout: 5000 })
+  await sora.focus()
+  await p.keyboard.press('Tab')
+  await expect(button('Sora options')).toBeFocused()
+  await p.mouse.move(350, 200)
+  await expect(stamp).toBeVisible()
+  await p.getByLabel('Message', { exact: true }).focus()
+  await expect(stamp).toBeHidden()
+  await button('Hide sidebar').click()
+  await expect(button('Show sidebar')).toBeVisible()
+  await expect(button('Settings')).toBeVisible()
+  await expect(button('Settings')).toHaveAccessibleDescription(
+    process.platform === 'darwin' ? '⌘,' : 'Ctrl+,',
+  )
+  await button('Show sidebar').click()
+  await button('Create').click()
+  await p.getByRole('menuitem', { name: 'New group' }).click()
+
+  const name = p.getByPlaceholder('Group name')
+
+  await expect(name).toBeFocused()
+  await name.fill('Studio')
+  await button('New bot').click()
+
+  const botName = p.getByPlaceholder('Bot name')
+
+  await expect(botName).toBeFocused()
+  await botName.fill('Sora')
+  await button('Create bot').click()
+  await expect(p.getByText('Choose a unique name.')).toBeVisible()
+  await button('Close toast').click()
+  await botName.fill('Research')
+  await button('Create bot').click()
+  await expect(name).toHaveValue('Studio')
+  await expect(button('Create group')).toBeEnabled()
+
+  await p.evaluate(async () => {
+    const api = window.meowsora
+    const bot = (await api.call('snapshot', null)).profiles[0]
+
+    for (let i = 0; i < 28; i++) {
+      await api.call('profile', {
+        ...bot,
+        id: 'member' + i,
+        name: 'Member ' + i,
+      })
+    }
+  })
+
+  await button('Next bots').click()
+
+  const search = p.getByLabel('Find bots')
+
+  await search.fill('Member 27')
+  await dialog.getByRole('checkbox', { name: 'Member 27' }).click()
+  await expect(dialog.locator('[data-slot=group-avatar]>span')).toHaveCount(3)
+  await search.clear()
+  await button('3 selected').click()
+  await expect(dialog.getByRole('checkbox')).toHaveCount(3)
+  await button('Create group').click()
+  await expect(p.getByPlaceholder('Message Studio…')).toBeVisible()
+
+  const composer = p.locator('main [data-slot=input-group]')
+  const input = composer.getByRole('textbox', { name: 'Message' })
+
+  async function height() {
+    return (await composer.boundingBox())!.height
+  }
+
+  const compact = await height()
+
+  await input.fill('First line')
+  await input.press('Shift+Enter')
+  await expect(input).toHaveValue('First line\n')
+  await expect.poll(height).toBeGreaterThan(compact)
+  await input.clear()
+  await expect.poll(height).toBe(compact)
+
+  const attachment = join(data, 'outline.md')
+
+  writeFileSync(attachment, 'Outline')
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, attachment)
+  await button('Attach files').click()
+  await expect(composer.getByText('outline.md', { exact: true })).toBeVisible()
+  await composer.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect.poll(height).toBe(compact)
+  await expect(p.locator('main header [data-slot=group-avatar]>span')).toHaveCount(3)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(780, 560))
+  await button('Details').click()
+  await expect(button('Close panel')).toBeVisible()
+
+  const members = p.getByRole('group', { name: 'Group members' }).getByRole('button')
+
+  await expect(members).toHaveCount(3)
+  await expect(input).toBeVisible()
+  await button('Close panel').click()
+  await p.getByLabel('Message', { exact: true }).fill('keep draft')
+
+  const titleBarHeight = (await p.locator('main header').boundingBox())!.height
+  const settings = p.getByRole('main', { name: 'Settings' })
+
+  for (const name of ['Tasks', 'Skills', 'MCP', 'Memory', 'Usage', 'Settings']) {
+    const target = destination(name)
+    const title = name === 'Settings' ? 'General' : name
+
+    await target.click()
+    await expect(target).toHaveAttribute('aria-current', 'page')
+
+    await expect(
+      settings.getByRole('heading', {
+        level: 2,
+        name: title,
+        exact: true,
+      }),
+    ).toBeVisible()
+
+    await expect(rail.locator('[aria-current=page]')).toHaveCount(1)
+
+    if (name === 'Memory') {
+      await settings.getByRole('combobox', { name: 'Scope' }).click()
+      await p.keyboard.press('Home')
+      await expect(p.locator('[data-slot=select-scroll-down-button]')).toBeVisible()
+      await p.keyboard.press('End')
+      await expect(p.locator('[data-slot=select-scroll-up-button]')).toBeVisible()
+      await expect(p.locator('[data-slot=select-scroll-down-button]')).toBeHidden()
+      await escape()
+    }
+  }
+
+  await agents.click()
+  await expect(agents).toHaveAttribute('aria-current', 'page')
+  await expect(p.getByPlaceholder('Message Studio…')).toHaveValue('keep draft')
+  await button('Settings').click()
+  await expect(settings).toBeVisible()
+  await expect(rail).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+  await expect(p.getByLabel('Message', { exact: true })).toBeHidden()
+  await expect(settings.getByRole('heading', { name: 'General' })).toBeVisible()
+  await expect(settings.locator('header')).toHaveCount(0)
+  await expect(settings.getByRole('button', { name: /Close settings|Back to chats/ })).toHaveCount(0)
+  expect((await settings.getByRole('navigation').boundingBox())!.y).toBe(titleBarHeight)
+  expect((await settings.getByRole('region', { name: 'General' }).boundingBox())!.y).toBe(titleBarHeight)
+
+  const sections = settings.getByRole('searchbox', { name: 'Search sections' })
+
+  await sections.fill('no such section')
+  await expect(settings.getByText('No matching sections')).toBeVisible()
+  await escape()
+  await expect(sections).toHaveValue('')
+  await sections.fill('usage')
+  await sections.press('Enter')
+
+  const chart = settings.getByRole('slider')
+
+  await expect(chart).toBeVisible()
+  expect(await settings.evaluate((n) => n.scrollWidth <= n.clientWidth)).toBe(true)
+  await escape()
+  await expect(button('Hide sidebar')).toBeVisible()
+  await expect(p.getByLabel('Message', { exact: true })).toHaveValue('keep draft')
+  await button('Hide sidebar').click()
+  await button('Settings').click()
+  await agents.click()
+  await expect(button('Show sidebar')).toBeVisible()
+})
+
+test('applies appearance changes immediately', async ({ desktop }) => {
+  const { page: p } = desktop
+
+  function button(name: string) {
+    return p.getByRole('button', { name, exact: true })
+  }
+
+  const settings = p.getByRole('main', { name: 'Settings' })
+
+  await button('Settings').click()
+
+  function option(name: string) {
+    return p.getByRole('option', { name, exact: true })
+  }
+
+  const toggle = settings.getByRole('switch').first()
+
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+
+  const appearance = settings.getByRole('combobox', { name: 'Appearance' })
+
+  for (const theme of ['Light', 'Dark']) {
+    await appearance.click()
+    await option(theme).click()
+    await expect(p.locator('html')).toHaveCSS('color-scheme', theme.toLowerCase())
+  }
+})
+
+test('finds supported providers by their aliases', async ({ desktop }) => {
+  const { page: p } = desktop
+
+  function button(name: string) {
+    return p.getByRole('button', { name, exact: true })
+  }
+
+  const settings = p.getByRole('main', { name: 'Settings' })
+
+  await button('Settings').click()
+  await settings.getByRole('button', { name: 'Providers' }).click()
+  await p.getByLabel('Search providers').fill('ChatGPT')
+  await expect(settings.getByText('OpenAI', { exact: true })).toBeVisible()
+  await p.getByLabel('Search providers').fill('OpenAI')
+  await expect(button('OpenAI-compatible API')).toBeVisible()
+})
+
+test('previews a chat archive and imports only after confirmation', async ({ desktop }) => {
+  const { app, page: p, data } = desktop
+
+  function button(name: string) {
+    return p.getByRole('button', { name, exact: true })
+  }
+
+  const settings = p.getByRole('main', { name: 'Settings' })
+
+  await button('Settings').click()
+  await settings.getByRole('button', { name: 'Data', exact: true }).click()
+
+  const path = join(data, 'data.json')
+
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: path })
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, path)
+  await button('Export chat data').click()
+  await expect(p.getByText('Export complete')).toBeVisible()
+
+  const exported = JSON.parse(readFileSync(path, 'utf8'))
+
+  expect(exported).not.toHaveProperty('tasks')
+
+  exported.memories.push({
+    scope: 'Global',
+    id: 'review',
+    target: '',
+    text: 'Review text',
+    time: 1,
+    source: 'Manual',
+  })
+
+  writeFileSync(path, JSON.stringify(exported))
+  await button('Import chat data').click()
+  await expect(p.getByRole('heading', { name: 'Review import' })).toBeVisible()
+  expect(
+    await p.evaluate(async () => (await window.meowsora.call('snapshot', null)).memories),
+  ).toHaveLength(0)
+  await button('Import selected file').click()
+  await expect
+    .poll(() => p.evaluate(async () => (await window.meowsora.call('snapshot', null)).memories.length))
+    .toBe(1)
+  await p.keyboard.press('Escape')
+})

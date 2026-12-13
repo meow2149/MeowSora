@@ -1,0 +1,103 @@
+import type { Message, Profile } from './schema'
+
+// Only independent mention tokens can dispatch work. Match longer names first.
+function parseMentions(members: Profile[], text: string) {
+  const ranges: { start: number; end: number }[] = []
+
+  if (!members.length || !text.includes('@')) {
+    return { targets: [], ranges }
+  }
+
+  // Preserve UTF-16 offsets so the editor highlights exactly what dispatch will use.
+  const plain = text.replace(
+    /^\s*(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\s*\1[ \t]*$|(?![\s\S]))|(\x60+)[^\n]*?\2|\[[^\]]*\]\([^)]+\)|(?:\w+:\/\/|www\.)\S+/gim,
+    (ignored) => ' '.repeat(ignored.length),
+  )
+
+  const sorted = [...members].sort((a, b) => b.name.length - a.name.length)
+  const chosen = new Set<string>()
+  let everyone = false
+
+  for (const match of plain.matchAll(/(?:^|[\s([{,;:!?，。！？：])@/gu)) {
+    const start = match.index + match[0].length - 1
+
+    if (start < (ranges.at(-1)?.end ?? 0)) {
+      continue
+    }
+
+    const rest = plain.slice(start + 1)
+
+    function complete(name: string) {
+      return (
+        rest.slice(0, name.length).toLowerCase() === name.toLowerCase() &&
+        !/^(?:[\p{L}\p{N}_/-]|\.[\p{L}\p{N}])/u.test(rest.slice(name.length))
+      )
+    }
+
+    if (complete('everyone')) {
+      everyone = true
+      ranges.push({ start, end: start + '@everyone'.length })
+    } else {
+      const target = sorted.find((b) => complete(b.name))
+
+      if (target) {
+        chosen.add(target.id)
+        ranges.push({ start, end: start + 1 + target.name.length })
+      }
+    }
+  }
+
+  return {
+    targets: everyone ? members : members.filter((member) => chosen.has(member.id)),
+    ranges,
+  }
+}
+
+// The composer and worker use the same priority order. Explicit mentions override
+// the quoted author, and the group mode applies only when neither selects a member.
+function routeMessage(owner: Profile, profiles: Profile[], text: string, reply?: Pick<Message, 'bot'>) {
+  const members =
+    owner.kind === 'group' ? profiles.filter((profile) => owner.members.includes(profile.id)) : []
+
+  const { targets, ranges } = parseMentions(members, text)
+
+  if (owner.kind === 'bot') {
+    return {
+      members,
+      ranges,
+      recipients: [owner],
+      automatic: false,
+    }
+  }
+
+  if (targets.length) {
+    return {
+      members,
+      ranges,
+      recipients: targets,
+      automatic: false,
+    }
+  }
+
+  const quoted = members.find((member) => member.id === reply?.bot)
+
+  if (quoted) {
+    return {
+      members,
+      ranges,
+      recipients: [quoted],
+      automatic: false,
+    }
+  }
+
+  const recipients = owner.mode === 'Manual' ? [] : members.filter((member) => member.id === owner.lead)
+
+  return {
+    members,
+    ranges,
+    recipients,
+    automatic: owner.mode === 'Auto',
+  }
+}
+
+export { parseMentions, routeMessage }

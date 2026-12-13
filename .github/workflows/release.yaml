@@ -1,0 +1,241 @@
+name: Signed release
+run-name: Release ${{ github.ref_name }} for ${{ github.event_name == 'push' && 'macOS' || 'Windows' }}
+
+on:
+  push:
+    tags: ['v*']
+  # Dispatch on the same tag after SignPath approval to add Windows.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ${{ github.event_name == 'push' && 'macos-latest' || 'windows-latest' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tag and source
+        shell: bash
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          version=$(node -p "require('./package.json').version")
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
+      - name: Require a published macOS release before signing Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "$GITHUB_REF_NAME" --json isDraft,assets \
+            --jq 'select(.isDraft == false) | .assets[].name' \
+            | grep -Fx "MeowSora-${GITHUB_REF_NAME#v}-arm64.dmg"
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3
+        with:
+          runtime: node@26
+          cache: false
+          require-lockfile: true
+      - run: pnpm verify
+      - run: pnpm build
+
+      - name: Sign and notarize the macOS app
+        if: runner.os == 'macOS'
+        env:
+          CSC_LINK: ${{ secrets.MAC_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NOTARY_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          set -euo pipefail
+          : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}" "${APPLE_API_KEY_ID:?}" "${APPLE_API_ISSUER:?}" "${NOTARY_KEY:?}"
+          export APPLE_API_KEY="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          trap 'rm -f "$APPLE_API_KEY"' EXIT
+          (umask 077 && printf '%s' "$NOTARY_KEY" | base64 -D > "$APPLE_API_KEY")
+          unset NOTARY_KEY
+          channel=stable
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then channel=preview; fi
+          pnpm exec electron-builder --mac dmg zip --arm64 --publish never \
+            --config.forceCodeSigning=true --config.mac.notarize=true \
+            --config.extraMetadata.releaseChannel="$channel"
+          app=dist/mac-arm64/MeowSora.app
+          codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=4 "$app" 2>&1 | grep '^Authority=Developer ID Application:'
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose "$app"
+          hdiutil verify -quiet dist/MeowSora-*-arm64.dmg
+
+      - name: Prepare the Windows app and uninstaller
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
+        run: node .github/release/windows.mjs collect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: runner.os == 'Windows'
+        id: components
+        with:
+          name: unsigned-components
+          path: dist/components/*.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign Windows components
+        if: runner.os == 'Windows'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY }}
+          artifact-configuration-slug: windows-components
+          github-artifact-id: ${{ steps.components.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 2700
+          output-artifact-directory: signed/components
+      - name: Verify signatures and embed signed components
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
+        run: |
+          ./.github/release/verify-windows.ps1 signed/components @('MeowSora.exe', 'uninstaller.exe')
+          node .github/release/windows.mjs assemble
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: runner.os == 'Windows'
+        id: installer
+        with:
+          name: unsigned-installer
+          path: dist/MeowSora-*-x64.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign Windows installer
+        if: runner.os == 'Windows'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY }}
+          artifact-configuration-slug: windows-installer
+          github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 2700
+          output-artifact-directory: signed/installer
+      - name: Verify installer and rebuild its update metadata
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          ./.github/release/verify-windows.ps1 signed/installer "MeowSora-$version-x64.exe"
+          node .github/release/windows.mjs finalize
+
+      - name: Collect only verified release files
+        shell: bash
+        run: node .github/release/collect.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-release
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-release
+          path: installers
+      - name: Publish signed macOS release
+        if: github.event_name == 'push'
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          mac=MeowSora-${tag#v}-arm64.dmg
+          assets=("$mac")
+          flags=(--latest)
+          filter=(--exclude '*-*')
+          if [[ "$tag" == *-* ]]; then
+            flags=(--prerelease --latest=false)
+            filter=()
+          else
+            assets+=("${mac%.dmg}.zip" latest-mac.yml "${mac%.dmg}.zip.blockmap" "$mac.blockmap")
+          fi
+          for file in "${assets[@]}"; do test -s "$file"; done
+          changes=$(git for-each-ref --format='%(contents:body)' "refs/tags/$tag")
+          if [[ -z "$changes" ]]; then
+            previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${filter[@]}" HEAD^ 2>/dev/null || true)
+            changes=$(git log --no-merges --format='- %s (%h)' "${previous:+$previous..}HEAD")
+          fi
+          checksums=$(sha256sum "${assets[@]}")
+          url=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag
+          gh release create "$tag" "${assets[@]}" --draft --verify-tag --title "MeowSora $tag" --notes-file - <<EOF
+          ## Downloads
+          - [macOS Apple Silicon]($url/$mac) · Signed and notarized app
+
+          [Code signing policy](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/CODE_SIGNING.md)
+
+          ## Changes
+          $changes
+
+          ## SHA-256
+          ~~~text
+          $checksums
+          ~~~
+          EOF
+          gh release edit "$tag" --draft=false "${flags[@]}"
+      - name: Add signed Windows files to the published release
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          windows=MeowSora-${tag#v}-x64.exe
+          assets=("$windows")
+          if [[ "$tag" != *-* ]]; then assets+=("$windows.blockmap" latest.yml); fi
+          for file in "${assets[@]}"; do test -s "$file"; done
+          notes="$RUNNER_TEMP/release-notes.md"
+          gh release view "$tag" --json body --jq .body > "$notes"
+          url=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag
+          cat >> "$notes" <<EOF
+
+          ## Windows x64
+          [Download the signed NSIS installer]($url/$windows)
+
+          ### SHA-256
+          ~~~text
+          $(sha256sum "${assets[@]}")
+          ~~~
+          EOF
+          if [[ "$tag" == *-* ]]; then
+            gh release upload "$tag" "$windows"
+          else
+            gh release upload "$tag" "$windows" "$windows.blockmap"
+            gh release upload "$tag" latest.yml
+          fi
+          gh release edit "$tag" --notes-file "$notes"

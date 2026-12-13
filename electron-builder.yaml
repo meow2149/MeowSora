@@ -1,0 +1,31 @@
+appId: com.meow2149.meowsora
+artifactName: ${productName}-${version}-${arch}.${ext}
+files: [out/**]
+extraResources:
+  - from: LICENSE
+    to: licenses/MeowSora-LICENSE.txt
+  - from: resources
+    to: licenses
+    filter: ['*-LICENSE.txt']
+  - from: out/renderer/.vite/license.md
+    to: licenses/renderer.md
+mac:
+  category: public.app-category.developer-tools
+  icon: resources/icons/macos.icns
+  # The framework signature seals these data files. Avoid timestamping each locale through every framework symlink.
+  signIgnore: '/Electron Framework\.framework/(?:Versions/[^/]+/)?Resources/[^/]+\.lproj/locale\.pak$'
+  extendInfo:
+    CFBundleIconName: macos
+  extraResources:
+    - from: resources/icons
+      to: .
+      filter: ['Assets.car', 'trayTemplate*.png']
+win:
+  icon: resources/icons/windows.ico
+  extraResources:
+    - from: resources/icons/windows.ico
+      to: windows.ico
+publish:
+  provider: github
+  owner: meow2149
+  repo: MeowSora

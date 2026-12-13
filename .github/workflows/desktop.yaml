@@ -1,0 +1,49 @@
+name: Desktop builds
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@v3
+        with:
+          runtime: node@26
+          cache: true
+          require-lockfile: true
+      - run: pnpm verify
+      - if: runner.os == 'Windows'
+        run: pnpm run dist:win
+      - if: runner.os == 'macOS'
+        run: |
+          pnpm run dist:mac --arm64 --config.mac.identity=-
+          hdiutil verify -quiet dist/MeowSora-*-arm64.dmg
+          codesign --verify --deep --strict dist/mac-arm64/MeowSora.app
+      - uses: actions/upload-artifact@v7
+        with:
+          path: |
+            dist/MeowSora-*-x64.exe
+            dist/MeowSora-*-arm64.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
