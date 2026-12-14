@@ -178,7 +178,7 @@
   "Retry": "重试",
   "Application data is unavailable.": "无法获取应用数据。",
   "The selected chat is unavailable.": "无法打开所选对话。",
-  "Could not copy the code to the clipboard.": "无法将代码复制到剪贴板。",
+  "Copy failed": "复制失败",
   "Copy": "复制",
   "Copied": "已复制",
   "Reply": "回复",

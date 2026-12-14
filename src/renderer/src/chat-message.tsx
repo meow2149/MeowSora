@@ -7,7 +7,8 @@ import type { Element, Parent, Root, RootContent } from 'hast'
 import remarkGfm from 'remark-gfm'
 import { cn } from 'cn'
 import { toast } from 'sonner'
-import { Copy, File, Reply, X } from 'lucide-react'
+import { File, Reply, X } from 'lucide-react'
+import { useCopy } from '@/hooks/use-copy'
 import {
   Message,
   MessageAvatar,
@@ -256,6 +257,19 @@ function FileChip({ item, remove }: { item: FileData; remove?: () => void }) {
   )
 }
 
+function MessageCopyButton({ text }: { text: string }) {
+  const { copy, icon, label, announcement } = useCopy(text)
+
+  return (
+    <>
+      <Icon size="icon-xs" icon={icon} label={label} tooltipSide="bottom" onClick={() => void copy()} />
+      <span aria-live="polite" className="sr-only">
+        {announcement}
+      </span>
+    </>
+  )
+}
+
 const MessageRow = memo(function MessageRow({
   message,
   people,
@@ -350,15 +364,7 @@ const MessageRow = memo(function MessageRow({
           >
             {(!error || message.text) && (
               <span className="-ml-1.5 flex items-center gap-0.5 *:focus-visible:ring-2 *:focus-visible:ring-inset">
-                <Icon
-                  size="icon-xs"
-                  icon={Copy}
-                  label={tr('Copy')}
-                  tooltipSide="bottom"
-                  onClick={() =>
-                    run(navigator.clipboard.writeText(message.text), () => toast.success(tr('Copied')))
-                  }
-                />
+                <MessageCopyButton text={message.text} />
                 <Icon
                   size="icon-xs"
                   icon={Reply}

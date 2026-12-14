@@ -1,12 +1,9 @@
-import { toast } from 'sonner'
-import { tr } from '@shared/i18n'
-import { useEffect, useState } from 'react'
 import type { ComponentProps } from 'react'
 import { cva } from 'class-variance-authority'
 import type { VariantProps } from 'class-variance-authority'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
-import { CheckIcon, CopyIcon } from 'lucide-react'
+import { useCopy } from '@/hooks/use-copy'
 
 const codeBlockVariants = cva(
   'group/code-block relative flex w-full min-w-0 flex-col overflow-hidden rounded-lg text-sm has-[>[data-slot=code-block-content]:focus-visible]:ring-3 has-[>[data-slot=code-block-content]:focus-visible]:ring-ring/50 data-[size=sm]:text-xs',
@@ -88,27 +85,7 @@ function CodeBlockCopyButton({
   onClick,
   ...props
 }: ComponentProps<typeof Button> & { value: string }) {
-  const [copied, setCopied] = useState(false)
-
-  useEffect(() => {
-    if (!copied) {
-      return
-    }
-
-    const timeout = setTimeout(() => setCopied(false), 2000)
-
-    return () => clearTimeout(timeout)
-  }, [copied])
-
-  async function copyCode() {
-    try {
-      await navigator.clipboard.writeText(value)
-      setCopied(true)
-    } catch {
-      setCopied(false)
-      toast.error(tr('Could not copy the code to the clipboard.'))
-    }
-  }
+  const { copy, copied, label, icon: Icon, announcement } = useCopy(value)
 
   return (
     <>
@@ -117,18 +94,18 @@ function CodeBlockCopyButton({
         data-copied={copied || undefined}
         variant={variant}
         size={size}
-        aria-label={copied ? tr('Copied') : tr('Copy')}
+        aria-label={label}
         className={cn(className)}
         onClick={(event) => {
           onClick?.(event)
-          void copyCode()
+          void copy()
         }}
         {...props}
       >
-        {copied ? <CheckIcon /> : <CopyIcon />}
+        <Icon />
       </Button>
       <span aria-live="polite" className="sr-only">
-        {copied ? tr('Copied') : ''}
+        {announcement}
       </span>
     </>
   )

@@ -82,6 +82,8 @@ must leave background work running. Require active work to stop before deleting 
   a caption. Explain how to fix a missing file or a model that cannot accept an image.
 - Show copy and reply actions to the left of the timestamp on user and bot messages. Keep quoted replies
   within the same chat. Distinguish queued messages from active work.
+- Confirm message and code copies with a checkmark on the clicked button for two seconds. Show copy
+  failures on the same button. Neither outcome displays a toast.
 - Show a final request error after any automatic retries. Keep partial replies and tool output visible.
   Show only the error and timestamp when there is no content. Keep failed requests read-only in Tasks.
 - Render streaming Markdown, highlighted code, copy controls, and expandable tool traces. Show a reasoning

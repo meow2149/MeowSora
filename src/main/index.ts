@@ -534,7 +534,20 @@ async function launch() {
   })
 
   win.webContents.on('will-navigate', (e) => e.preventDefault())
-  win.webContents.session.setPermissionRequestHandler((_wc, _p, cb) => cb(false))
+
+  // The session is shared. Only the app's main frame may write to the clipboard.
+  function allowPermission(sender: Electron.WebContents | null, permission: string, isMainFrame: boolean) {
+    return sender === win.webContents && isMainFrame && permission === 'clipboard-sanitized-write'
+  }
+
+  const { session } = win.webContents
+
+  session.setPermissionCheckHandler((sender, permission, _origin, details) =>
+    allowPermission(sender, permission, details.isMainFrame),
+  )
+  session.setPermissionRequestHandler((sender, permission, respond, details) => {
+    respond(allowPermission(sender, permission, details.isMainFrame))
+  })
 
   win.webContents.on('context-menu', (_e, params) => {
     if (params.isEditable || params.selectionText) {

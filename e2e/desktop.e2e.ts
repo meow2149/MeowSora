@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures'
-import type { Page } from '@playwright/test'
+import type { ElectronApplication, Locator, Page } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { serveModel } from '../tests/local-api'
@@ -100,6 +100,94 @@ test('a failed request shows its error without a manual retry in chat or Tasks',
 
     await expect(tasks.getByText('Failed', { exact: true })).toBeVisible()
     await expect(tasks.getByRole('button', { name: /retry/i })).toHaveCount(0)
+  } finally {
+    server.close()
+  }
+})
+
+// Keep the previous clipboard in the main process and never print its contents on failure.
+function saveClipboard(app: ElectronApplication) {
+  return app.evaluateHandle(async ({ clipboard, ClipboardItem }) => {
+    const saved: Electron.ClipboardItem[] = []
+
+    for (const item of await clipboard.read()) {
+      const formats: Record<string, Blob | Electron.ClipboardBookmark> = {}
+
+      for (const type of item.types) {
+        formats[type] = await item.getType(type)
+      }
+
+      saved.push(new ClipboardItem(formats))
+    }
+
+    return async function restore(samples: string[]) {
+      if (!samples.includes((await clipboard.readText()).replaceAll('\r\n', '\n'))) {
+        return
+      }
+
+      if (saved.length) {
+        await clipboard.write(saved)
+      } else {
+        clipboard.clear()
+      }
+    }
+  })
+}
+
+test('copy buttons write the selected message or code without granting clipboard reads', async ({
+  desktop,
+}) => {
+  const { app, page } = desktop
+  const question = 'Show a greeting'
+  const code = 'const greeting = "你好"\nconsole.log(greeting)\n'
+  const answer = 'Here is the **example**.\n\n~~~js\n' + code + '~~~'
+  const server = await serveModel(() => answer)
+
+  try {
+    await connectLocalModel(page, server.baseUrl)
+
+    const message = page.getByLabel('Message', { exact: true })
+    const log = page.getByRole('log')
+    const copy = { name: 'Copy', exact: true }
+
+    await message.fill(question)
+    await message.press('Enter')
+    await expect(log.locator('[data-slot=message-footer]')).toHaveCount(2)
+
+    async function checkCopy(scope: Locator, expected: string) {
+      await scope.getByRole('button', copy).click()
+
+      const confirmation = scope.getByRole('button', { name: 'Copied', exact: true })
+
+      await expect(confirmation.locator('svg.lucide-check')).toBeVisible()
+      await expect(page.locator('[data-sonner-toast]').filter({ hasText: 'Copied' })).toHaveCount(0)
+
+      const matches = await app.evaluate(async ({ clipboard }, text) => {
+        return (await clipboard.readText()).replaceAll('\r\n', '\n') === text
+      }, expected)
+
+      expect(matches).toBe(true)
+    }
+
+    const restore = await saveClipboard(app)
+
+    try {
+      const user = log.locator('[data-slot=message][data-align=end]')
+      const bot = log.locator('[data-slot=message][data-align=start]')
+      const footer = bot.locator('[data-slot=message-footer]')
+      const block = bot.locator('[data-slot=code-block]')
+
+      await checkCopy(user, question)
+      await checkCopy(footer, answer)
+      await checkCopy(block, code)
+      await expect(page.evaluate(() => navigator.clipboard.readText())).rejects.toThrow(/NotAllowedError/)
+      await expect(user.getByRole('button', copy)).toBeVisible()
+      await expect(footer.getByRole('button', copy)).toBeVisible()
+      await expect(block.getByRole('button', copy)).toBeVisible()
+    } finally {
+      await restore.evaluate((reset, samples) => reset(samples), [question, answer, code])
+      await restore.dispose()
+    }
   } finally {
     server.close()
   }
