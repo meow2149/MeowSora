@@ -263,7 +263,7 @@ function Sidebar({ width, resize }: { width: number; resize: (width: number) => 
             </Menu>
           </div>
           {archived && <h2 className="px-4 pt-3 font-medium">{tr('Archived')}</h2>}
-          <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-3 [scrollbar-width:none]">
+          <div className="flex min-h-0 flex-1 scroll-fade-y flex-col gap-1 overflow-y-auto px-2 py-3 [scrollbar-width:none]">
             {list.map((p) => {
               const recentThread = data.threads.find((thread) => thread.owner === p.id)
               const thread = owner.id === p.id ? current : recentThread
