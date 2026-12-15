@@ -2,7 +2,7 @@
 
 Use a local build for development, a [Desktop builds](../.github/workflows/desktop.yaml) artifact for
 installer testing, or the [Signed release](../.github/workflows/release.yaml) workflow for public distribution.
-Only the signed release workflow publishes to [GitHub Releases](https://github.com/meow2149/MeowSora/releases).
+Only the signed release workflow publishes to [GitHub Releases](https://github.com/meowsora/meowsora/releases).
 
 | Target                 | Build host  | Release installer              |
 | ---------------------- | ----------- | ------------------------------ |
@@ -73,7 +73,7 @@ on the target desktop. Check launch, file access, the tray or menu bar, quitting
 
 ## Test a CI Installer
 
-[Desktop builds](https://github.com/meow2149/MeowSora/actions/workflows/desktop.yaml) runs on pushes to
+[Desktop builds](https://github.com/meowsora/meowsora/actions/workflows/desktop.yaml) runs on pushes to
 `main`. To test a branch, choose **Run workflow** and select the branch.
 
 Each native runner uses Node.js 26, requires the lockfile, runs `pnpm verify`, and packages its installer.

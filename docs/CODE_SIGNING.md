@@ -1,6 +1,6 @@
 # MeowSora Code Signing Policy
 
-Download public installers from [GitHub Releases](https://github.com/meow2149/MeowSora/releases).
+Download public installers from [GitHub Releases](https://github.com/meowsora/meowsora/releases).
 Each release lists the available platforms and the SHA-256 checksum of each published file. Windows files
 can appear after the macOS release. Use the release entry to confirm which installers are available.
 

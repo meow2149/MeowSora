@@ -7,7 +7,7 @@
 <p align="center">A desktop app for macOS and Windows where you can write and test code with one AI assistant or a group.</p>
 
 <p align="center">
-  <a href="https://github.com/meow2149/MeowSora/releases"><strong>Download MeowSora</strong></a> ·
+  <a href="https://github.com/meowsora/meowsora/releases"><strong>Download MeowSora</strong></a> ·
   <a href="#installation">Installation</a> ·
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick start</a> ·
@@ -16,7 +16,7 @@
 
 ## Installation
 
-Download MeowSora from [GitHub Releases](https://github.com/meow2149/MeowSora/releases).
+Download MeowSora from [GitHub Releases](https://github.com/meowsora/meowsora/releases).
 Choose the `.dmg` for a Mac with Apple silicon or the `.exe` for Windows x64.
 
 You don't need a MeowSora account. To start chatting, connect your preferred model service or run a model
@@ -100,7 +100,7 @@ and the [MeowSora code signing policy](docs/CODE_SIGNING.md).
 
 Switch between English and Simplified Chinese or change the theme in **Settings → General**.
 If a model stops responding, check its connection in **Settings → Providers**.
-To [report a problem](https://github.com/meow2149/MeowSora/issues/new),
+To [report a problem](https://github.com/meowsora/meowsora/issues/new),
 include your operating system, app version, and steps to reproduce it. Remove private information first.
 
 ## Build from source
@@ -108,8 +108,8 @@ include your operating system, app version, and steps to reproduce it. Remove pr
 Use Node.js 24.23 or newer and the pnpm version in [package.json](package.json).
 
 ```sh
-git clone https://github.com/meow2149/MeowSora.git
-cd MeowSora
+git clone https://github.com/meowsora/meowsora.git
+cd meowsora
 pnpm install --frozen-lockfile
 pnpm dev
 ```

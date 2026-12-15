@@ -7,7 +7,7 @@
 <p align="center">MeowSora 是一款适用于 macOS 和 Windows 的桌面应用。你可以和一位 AI 助手一起写代码、跑测试，也可以把多位助手拉进群聊分工协作。</p>
 
 <p align="center">
-  <a href="https://github.com/meow2149/MeowSora/releases"><strong>下载 MeowSora</strong></a> ·
+  <a href="https://github.com/meowsora/meowsora/releases"><strong>下载 MeowSora</strong></a> ·
   <a href="#安装">安装</a> ·
   <a href="#主要功能">主要功能</a> ·
   <a href="#快速上手">快速上手</a> ·
@@ -16,7 +16,7 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/meow2149/MeowSora/releases) 下载 MeowSora。搭载 Apple 芯片的 Mac 请选择 `.dmg`，Windows x64 请选择 `.exe`。
+从 [GitHub Releases](https://github.com/meowsora/meowsora/releases) 下载 MeowSora。搭载 Apple 芯片的 Mac 请选择 `.dmg`，Windows x64 请选择 `.exe`。
 
 你无需注册 MeowSora 账号。开始对话前，可以连接你常用的模型服务，也可以用 [Ollama](https://ollama.com/download) 或 [LM Studio](https://lmstudio.ai/download) 在电脑上运行本地模型。
 
@@ -78,15 +78,15 @@
 
 ## 使用帮助
 
-在**设置 → 通用**中可以切换英语和简体中文，也可以更改主题。如果模型没有响应，请先到**设置 → 模型服务**检查连接。[反馈问题](https://github.com/meow2149/MeowSora/issues/new)时，请提供操作系统、应用版本和复现步骤，并移除私人信息。
+在**设置 → 通用**中可以切换英语和简体中文，也可以更改主题。如果模型没有响应，请先到**设置 → 模型服务**检查连接。[反馈问题](https://github.com/meowsora/meowsora/issues/new)时，请提供操作系统、应用版本和复现步骤，并移除私人信息。
 
 ## 从源码构建
 
 准备好 Node.js 24.23 或更高版本，以及 [package.json](package.json) 中指定的 pnpm 版本。
 
 ```sh
-git clone https://github.com/meow2149/MeowSora.git
-cd MeowSora
+git clone https://github.com/meowsora/meowsora.git
+cd meowsora
 pnpm install --frozen-lockfile
 pnpm dev
 ```

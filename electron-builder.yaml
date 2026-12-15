@@ -27,5 +27,5 @@ win:
       to: windows.ico
 publish:
   provider: github
-  owner: meow2149
-  repo: MeowSora
+  owner: meowsora
+  repo: meowsora
