@@ -189,13 +189,13 @@ installer already distributed to users.
 
 ## App Icons
 
-The [shared SVG](../resources/icons/logo.svg) is the source artwork. See the
-[icon guidelines](images/icon-guidelines.png) for dimensions, colors, and platform examples.
-Local and CI builds use the checked-in files under [resources/icons](../resources/icons/).
+The [brand logo](../resources/branding/logo.svg) appears on the About page and is the source artwork
+for the app icons. See the [icon guidelines](images/icon-guidelines.png) for dimensions, colors, and
+platform examples.
+Local and CI builds use the following assets under [resources/icons](../resources/icons/).
 
 | Asset                                         | Purpose                                                                          |
 | --------------------------------------------- | -------------------------------------------------------------------------------- |
-| `logo.svg`                                    | About page and source artwork                                                    |
 | `app-icon.png`                                | README files and the macOS development Dock icon                                 |
 | [`macos.icon`](../resources/icons/macos.icon) | Editable Apple Icon Composer document                                            |
 | `Assets.car`                                  | Packaged macOS asset catalog with the `macos` icon                               |
@@ -203,9 +203,9 @@ Local and CI builds use the checked-in files under [resources/icons](../resource
 | `trayTemplate.png` and `trayTemplate@2x.png`  | Monochrome macOS menu bar images at 1× and 2×                                    |
 | `windows.ico`                                 | Windows executable, installer, window, and tray, with 15 sizes from 16 to 256 px |
 
-When updating the artwork, copy `logo.svg` into `macos.icon/Assets/` and edit positioning, colors, and
-effects in Icon Composer. Compile with Xcode's `actool` using `--app-icon macos` and
-`--minimum-deployment-target 13.0` for `Assets.car`. Export `macos.icns` separately with
+When updating the artwork, copy `resources/branding/logo.svg` into `resources/icons/macos.icon/Assets/`
+and edit positioning, colors, and effects in Icon Composer. Compile `Assets.car` with Xcode's `actool`
+using `--app-icon macos` and `--minimum-deployment-target 13.0`. Export `macos.icns` separately with
 `--minimum-deployment-target 10.12` for all ten 1× and 2× representations. This flag controls the icon
 export only. Refresh `app-icon.png` from the packaged app's default 512 pt icon at 2× to retain the system
 margins and shadow.

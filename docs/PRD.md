@@ -297,8 +297,9 @@ motion, and avoid replaying history or animating every token. Aim for 100–150 
 - Apply language and theme changes immediately and retain them across restarts. Preserve the original text
   of messages, user names, code, and paths. Offer system, light, and dark appearance modes.
 - Support native window controls, keyboard shortcuts, context menus, launch at login, unread indicators,
-  task notifications, the macOS menu bar, and the Windows tray. Use the [brand artwork](../resources/icons/logo.svg)
-  in About and the [platform icons](BUILDING.md#app-icons) for packaged builds.
+  task notifications, the macOS menu bar, and the Windows tray. Use the
+  [brand artwork](../resources/branding/logo.svg) in About and the [platform icons](BUILDING.md#app-icons)
+  for packaged builds.
 - When background work is enabled, closing the window hides it and keeps tasks running. Quitting ends
   the application. Reopening the window returns to the workspace.
 - Signed stable builds check GitHub Releases at startup when automatic checks are enabled. Let users turn
