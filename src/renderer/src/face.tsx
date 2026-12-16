@@ -1,114 +1,48 @@
-import { tr } from '@shared/i18n'
-import { useEffect, useRef, memo, useId } from 'react'
+import { BloubBot } from '@meowsora/bloub'
+import type { ExpressionId } from '@meowsora/bloub'
+import { PlushBot } from '@meowsora/bloub/plush'
+import type { PlushState } from '@meowsora/bloub/plush'
+import { memo, useId, useState, useSyncExternalStore } from 'react'
 import { cn } from 'cn'
-import { render, createComponent } from '@solidjs/web'
-import { createSignal } from 'solid-js'
-import { BloubBot } from '@norbert_bodziony/bloub'
-import type { ExpressionId } from '@norbert_bodziony/bloub'
-import { PlushBot } from '@norbert_bodziony/bloub/plush'
-import type { PlushShapeId, PlushState } from '@norbert_bodziony/bloub/plush'
 import { UsersRound } from 'lucide-react'
-import type { Avatar, Profile } from '@shared/schema'
+import { tr } from '@shared/i18n'
+import type { Avatar } from '@shared/avatar'
+import type { Profile } from '@shared/schema'
 
 type Props = {
   value: Avatar
   size?: number
   mood?: string
   working?: boolean
-  variant?: 'default' | 'cluster' | 'message'
+  variant?: 'default' | 'preview' | 'cluster' | 'message'
   phase?: number
 }
 
-type AnimationOptions = Pick<Avatar, 'color' | 'shape' | 'face' | 'flat'> & {
-  phase: number
-  eyeScale: number
+const expressions: Partial<Record<string, ExpressionId>> = {
+  read: 'attentive',
+  edit: 'proud',
+  write: 'proud',
+  bash: 'excited',
+  powershell: 'excited',
+  delegate: 'curious',
+  Failed: 'sad',
+  Completed: 'happy',
+  Waiting: 'curious',
+  grep: 'curious',
+  find: 'curious',
+  review: 'attentive',
+  Writing: 'attentive',
+  Connecting: 'attentive',
+  Thinking: 'attentive',
+  Running: 'attentive',
 }
 
-const shapes = {
-  galet: 'Pebble',
-  cercle: 'Circle',
-  squircle: 'Squircle',
-  capsule: 'Capsule',
-  triangle: 'Triangle',
-  hexagone: 'Hexagon',
-  nuage: 'Cloud',
-  carre: 'Square',
-  losange: 'Diamond',
-  pentagone: 'Pentagon',
-  fantome: 'Ghost',
-  meduse: 'Jellyfish',
-  poulpe: 'Octopus',
-}
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
-const faces = {
-  neutre: 'Calm',
-  attentif: 'Attentive',
-  surpris: 'Surprised',
-  excite: 'Excited',
-  heureux: 'Happy',
-  hilare: 'Laughing',
-  colere: 'Angry',
-  triste: 'Sad',
-  effraye: 'Scared',
-  mefiant: 'Wary',
-  confus: 'Confused',
-  curieux: 'Curious',
-  fier: 'Proud',
-  timide: 'Shy',
-  blase: 'Unimpressed',
-  somnolent: 'Sleepy',
-}
+function subscribeToMotionPreference(notify: () => void) {
+  reducedMotion.addEventListener('change', notify)
 
-const colors = [
-  '#f35151',
-  '#f78d36',
-  '#f4bc22',
-  '#91cd30',
-  '#24bd68',
-  '#14b6b0',
-  '#36a5f2',
-  '#4385fe',
-  '#5766ec',
-  '#9857ed',
-  '#ed5abb',
-  '#f27ba5',
-  '#34479c',
-  '#8f324e',
-  '#8b5e3c',
-  '#d6b98c',
-  '#8b939f',
-]
-
-function randomAvatar(): Avatar {
-  function one(a: string[]) {
-    return a[Math.floor(Math.random() * a.length)]
-  }
-
-  return {
-    color: one(colors),
-    shape: one(Object.keys(shapes)),
-    face: one(['heureux', 'neutre', 'curieux', 'attentif', 'fier']),
-    flat: false,
-  }
-}
-
-const expressions: Record<string, ExpressionId> = {
-  read: 'attentif',
-  edit: 'fier',
-  write: 'fier',
-  bash: 'excite',
-  powershell: 'excite',
-  delegate: 'curieux',
-  Failed: 'triste',
-  Completed: 'heureux',
-  Waiting: 'curieux',
-  grep: 'curieux',
-  find: 'curieux',
-  review: 'attentif',
-  Writing: 'attentif',
-  Connecting: 'attentif',
-  Thinking: 'attentif',
-  Running: 'attentif',
+  return () => reducedMotion.removeEventListener('change', notify)
 }
 
 function isThinking(mood?: string) {
@@ -141,55 +75,7 @@ function ThinkingDots({ size, color, className }: { size: number; color?: string
   )
 }
 
-function observeAvatar(element: HTMLSpanElement) {
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-  const [paused, setPaused] = createSignal(reduced.matches)
-  const [hover, setHover] = createSignal(false)
-  let visible = true
-
-  function syncPause() {
-    setPaused(reduced.matches || document.hidden || !visible)
-  }
-
-  function enter() {
-    setHover(true)
-  }
-
-  function leave() {
-    setHover(false)
-  }
-
-  const observer = new IntersectionObserver(([item]) => {
-    visible = item.isIntersecting
-    syncPause()
-  })
-
-  observer.observe(element)
-  reduced.addEventListener('change', syncPause)
-  document.addEventListener('visibilitychange', syncPause)
-  element.addEventListener('pointerenter', enter)
-  element.addEventListener('pointerleave', leave)
-
-  function disconnect() {
-    observer.disconnect()
-    reduced.removeEventListener('change', syncPause)
-    document.removeEventListener('visibilitychange', syncPause)
-    element.removeEventListener('pointerenter', enter)
-    element.removeEventListener('pointerleave', leave)
-  }
-
-  return {
-    paused,
-    hover,
-    disconnect,
-  }
-}
-
-function plushState(mood: string, wink: boolean): PlushState {
-  if (wink) {
-    return 'wink'
-  }
-
+function plushState(mood: string): PlushState {
   switch (mood) {
     case 'Failed':
       return 'failed'
@@ -202,73 +88,47 @@ function plushState(mood: string, wink: boolean): PlushState {
   }
 }
 
-function mountAvatar(element: HTMLSpanElement, options: AnimationOptions) {
-  const [mood, setMood] = createSignal('Idle')
-  const { paused, hover, disconnect } = observeAvatar(element)
-
+function AnimatedFace({ value, size, mood, variant, phase }: Required<Omit<Props, 'working'>>) {
+  const [hovered, setHovered] = useState(false)
+  const reduced = useSyncExternalStore(subscribeToMotionPreference, () => reducedMotion.matches)
+  const wink = hovered && !reduced
+  const cluster = variant === 'cluster'
+  const flatState = mood === 'Connecting' ? 'swirl' : 'idle'
   const common = {
-    size: 100,
-    initialPhase: options.phase,
-    shape: options.shape as PlushShapeId,
-    color: options.color,
-    autoPause: true,
+    size,
+    color: value.color,
+    shape: value.shape,
+    expression: expressions[mood] ?? value.face,
+    initialPhase: phase,
     fps: 30,
+    frozenAt: reduced ? 1 : undefined,
+    className: cn(
+      'overflow-visible',
+      (variant === 'default' || variant === 'preview') && 'scale-110',
+      variant === 'message' && 'scale-155',
+      cluster && 'size-[128%] -translate-y-[11%]',
+      cluster && !value.flat && 'scale-[1.15]',
+    ),
   }
 
-  function expression() {
-    return expressions[mood()] ?? (options.face as ExpressionId)
-  }
-
-  // Spreading a getter reads it once. Keep live Solid signals on the final props object.
-  function renderAvatar() {
-    if (options.flat) {
-      return createComponent(BloubBot, {
-        ...common,
-
-        get expression() {
-          return expression()
-        },
-
-        get paused() {
-          return paused()
-        },
-
-        get state() {
-          if (hover()) {
-            return 'wink'
-          }
-
-          return mood() === 'Connecting' ? 'swirl' : 'idle'
-        },
-      })
-    }
-
-    return createComponent(PlushBot, {
-      ...common,
-      eyeScale: options.eyeScale,
-
-      get expression() {
-        return expression()
-      },
-
-      get paused() {
-        return paused()
-      },
-
-      get state() {
-        return plushState(mood(), hover() && !paused())
-      },
-    })
-  }
-
-  const unmount = render(renderAvatar, element)
-
-  function dispose() {
-    disconnect()
-    unmount()
-  }
-
-  return { setMood, dispose }
+  return (
+    <span
+      className="inline-grid size-full place-items-center"
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+    >
+      {value.flat ? (
+        <BloubBot {...common} state={wink ? 'wink' : flatState} />
+      ) : (
+        <PlushBot
+          {...common}
+          transition={variant === 'preview' ? 'cut' : undefined}
+          eyeScale={!cluster && size < 50 ? 1.18 : 1}
+          state={wink ? 'wink' : plushState(mood)}
+        />
+      )}
+    </span>
+  )
 }
 
 const Face = memo(function Face({
@@ -279,40 +139,7 @@ const Face = memo(function Face({
   variant = 'default',
   phase = 0,
 }: Props) {
-  const { color, shape, face, flat, photo } = value
-  const cluster = variant === 'cluster'
-
-  const host = useRef<HTMLSpanElement>(null)
-  const animation = useRef<ReturnType<typeof mountAvatar> | null>(null)
-
-  useEffect(() => {
-    const element = host.current
-
-    if (!element || photo) {
-      return
-    }
-
-    const instance = mountAvatar(element, {
-      color,
-      shape,
-      face,
-      flat,
-      phase,
-      eyeScale: !cluster && size < 50 ? 1.18 : 1,
-    })
-
-    animation.current = instance
-
-    return () => {
-      animation.current = null
-      instance.dispose()
-    }
-  }, [cluster, phase, size, color, shape, photo, face, flat])
-
-  // Update the existing animation on mood changes and reapply the mood after a remount.
-  useEffect(() => {
-    animation.current?.setMood(mood)
-  }, [mood, cluster, phase, size, color, shape, photo, face, flat])
+  const { color, photo } = value
 
   return (
     <span
@@ -323,18 +150,9 @@ const Face = memo(function Face({
       {photo ? (
         <img className="size-full rounded-full object-cover" src={photo} alt="" />
       ) : (
-        <span
-          ref={host}
-          className={cn(
-            'inline-grid size-full place-items-center [&>svg]:overflow-visible',
-            variant === 'default' && 'scale-110 [&>svg]:size-full',
-            variant === 'message' && '[&>svg]:size-full [&>svg]:scale-155',
-            cluster && '[&>svg]:size-[128%] [&>svg]:-translate-y-[11%]',
-            cluster && !flat && '[&>svg]:scale-[1.15]',
-          )}
-        />
+        <AnimatedFace value={value} size={size} mood={mood} variant={variant} phase={phase} />
       )}
-      {!cluster && working && (
+      {variant !== 'cluster' && working && (
         <ThinkingDots
           size={size}
           color={color}
@@ -456,4 +274,4 @@ function ProfileFace({
   )
 }
 
-export { shapes, faces, colors, randomAvatar, Face, ProfileFace }
+export { Face, ProfileFace }

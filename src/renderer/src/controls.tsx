@@ -200,16 +200,16 @@ function Row({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-function Select({
+function Select<Value extends string>({
   value,
   onChange,
   options,
   label,
   disabled,
 }: {
-  value: string
-  onChange: (s: string) => void
-  options: [string, string][]
+  value: Value
+  onChange: (value: Value) => void
+  options: [Value, string][]
   label: string
   disabled?: boolean
 }) {

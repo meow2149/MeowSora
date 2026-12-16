@@ -119,7 +119,7 @@ pnpm dev
 ## Credits and license
 
 MeowSora uses [Pi](https://github.com/earendil-works/pi) to run coding assistants and
-[Bloub](https://github.com/NorbertBodziony/bloub) for animated avatars.
+[@meowsora/bloub](https://www.npmjs.com/package/@meowsora/bloub) for animated avatars.
 
 MeowSora is licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own
 licenses, including [Pi](resources/Pi-LICENSE.txt), [Bloub](resources/Bloub-LICENSE.txt), and

@@ -1,6 +1,5 @@
 import { z } from 'zod'
-
-type Avatar = z.infer<typeof avatar>
+import { avatar, randomAvatar } from './avatar'
 
 type Profile = z.infer<typeof profile>
 
@@ -194,14 +193,6 @@ const id = z.string().min(1).max(128)
 const ids = z.array(id)
 const name = z.string().trim().min(1).max(100)
 
-const avatar = z.object({
-  shape: id,
-  color: z.string().regex(/^#[0-9a-f]{6}$/i),
-  flat: z.boolean(),
-  face: id,
-  photo: z.string().startsWith('data:image/').max(1000000).optional(),
-})
-
 const profile = z.object({
   id,
   kind: z.enum(['bot', 'group']),
@@ -227,12 +218,15 @@ function newProfile(kind: Profile['kind'] = 'bot', key: string = crypto.randomUU
     id: key,
     kind,
     name: '',
-    avatar: {
-      shape: 'galet',
-      color: '#4385fe',
-      flat: false,
-      face: 'curieux',
-    },
+    avatar:
+      key === 'main'
+        ? {
+            shape: 'pebble',
+            color: '#4385fe',
+            flat: false,
+            face: 'curious',
+          }
+        : randomAvatar(),
     description: '',
     instructions: '',
     model: '',
@@ -327,7 +321,6 @@ export {
   name,
 }
 export type {
-  Avatar,
   Profile,
   Connection,
   CodexWindow,

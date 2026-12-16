@@ -205,6 +205,75 @@ test('keeps the group draft and sidebar state while navigating settings in a nar
   await expect(button('Show sidebar')).toBeVisible()
 })
 
+test('previews flat and plush avatars and keeps the selected appearance after restart', async ({
+  desktop,
+}) => {
+  const { page } = desktop
+
+  function button(name: string) {
+    return page.getByRole('button', { name, exact: true })
+  }
+
+  async function select(name: string, value: string) {
+    await page.getByRole('combobox', { name, exact: true }).click()
+    await page.getByRole('option', { name: value, exact: true }).click()
+  }
+
+  await button('Sora options').click()
+  await page.getByRole('menuitem', { name: 'Edit bot' }).click()
+  await button('Edit avatar').click()
+  await select('Style', 'Flat')
+  await button('Droplet').click()
+  await button('#9857ed').click()
+  await select('Expression', 'Happy')
+
+  const preview = button('Customize avatar')
+  const texture = 'image[href^="data:image/webp"]'
+
+  await expect(preview.locator('svg')).toBeVisible()
+  await expect(preview.locator('image')).toHaveCount(0)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await select('Style', 'Plush')
+
+  const body = preview.locator(texture)
+  const candidate = button('Droplet').locator(texture)
+
+  await expect(body).toBeVisible()
+  const purple = await body.getAttribute('href')
+
+  async function showsPurple() {
+    const images = await Promise.all([body.getAttribute('href'), candidate.getAttribute('href')])
+
+    return images.every((image) => image === purple)
+  }
+
+  await expect.poll(showsPurple).toBe(true)
+  await button('#f35151').click()
+  await expect.poll(async () => (await body.getAttribute('href')) !== purple).toBe(true)
+
+  // Returning to a cached color should not wait for a flip animation to finish.
+  await button('#9857ed').click()
+  await expect.poll(showsPurple, { timeout: 500, intervals: [16, 32, 60] }).toBe(true)
+  await button('Save changes').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  const { page: restarted } = await desktop.restart()
+  const sora = restarted.getByRole('button', { name: 'Sora', exact: true })
+
+  await expect(sora.locator(texture)).toBeVisible()
+
+  const avatar = await restarted.evaluate(
+    async () => (await window.meowsora.call('snapshot', null)).profiles[0].avatar,
+  )
+
+  expect(avatar).toMatchObject({
+    shape: 'droplet',
+    color: '#9857ed',
+    face: 'happy',
+    flat: false,
+  })
+})
+
 test('applies appearance changes immediately', async ({ desktop }) => {
   const { page: p } = desktop
 

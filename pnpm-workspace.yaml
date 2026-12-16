@@ -1,3 +1,5 @@
 allowBuilds:
   electron-winstaller: true
   protobufjs: false
+minimumReleaseAgeExclude:
+  - '@meowsora/bloub@0.1.3'

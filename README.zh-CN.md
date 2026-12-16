@@ -95,6 +95,6 @@ pnpm dev
 
 ## 致谢与许可
 
-MeowSora 使用 [Pi](https://github.com/earendil-works/pi) 运行编程助手，使用 [Bloub](https://github.com/NorbertBodziony/bloub) 展示动态头像。
+MeowSora 使用 [Pi](https://github.com/earendil-works/pi) 运行编程助手，使用 [@meowsora/bloub](https://www.npmjs.com/package/@meowsora/bloub) 展示动态头像。
 
 MeowSora 采用 [Apache License 2.0](LICENSE)。[Pi](resources/Pi-LICENSE.txt)、[Bloub](resources/Bloub-LICENSE.txt)、[Lobe Icons](resources/LobeIcons-LICENSE.txt) 等第三方组件保留各自的许可证。发布非官方版本时，请明确标注来源，避免让用户误以为该版本由 MeowSora 官方发布或认可。

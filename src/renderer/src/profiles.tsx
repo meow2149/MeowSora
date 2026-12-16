@@ -10,7 +10,9 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { FieldGroup } from '@/components/ui/field'
 import type { Profile } from '@shared/schema'
 import { newProfile } from '@shared/schema'
-import { Face, ProfileFace, randomAvatar, faces, shapes, colors } from './face'
+import { EXPRESSIONS, SHAPES } from '@meowsora/bloub'
+import { avatarColors, randomAvatar } from '@shared/avatar'
+import { Face, ProfileFace } from './face'
 import { Async, Modal, Row, Select, Icon, modelOptions } from './controls'
 
 type ProfileFormProps = {
@@ -20,8 +22,6 @@ type ProfileFormProps = {
 
 function create(kind: 'bot' | 'group') {
   const editor = newProfile(kind)
-
-  editor.avatar = randomAvatar()
 
   if (kind === 'group') {
     editor.members = ['main']
@@ -149,6 +149,12 @@ function BotPicker({
   )
 }
 
+function avatarLabel(id: string) {
+  const name = id === 'neutral' ? 'Calm' : id[0].toUpperCase() + id.slice(1)
+
+  return tr(name)
+}
+
 function ProfileForm({ initial, finish }: ProfileFormProps) {
   const data = useApp(snapshot)
   const nameInput = useRef<HTMLInputElement>(null)
@@ -258,7 +264,7 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
             <ProfileFace profile={draft} profiles={bots} size={62} />
           ) : (
             <button aria-label={tr('Customize avatar')} onClick={() => setCustom(!custom)}>
-              <Face value={av} size={70} />
+              <Face variant="preview" value={av} size={70} />
             </button>
           )}
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -297,18 +303,20 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
         {custom && (
           <div className="flex flex-col gap-3 rounded-xl border p-3">
             <div className="grid grid-cols-7">
-              {Object.entries(shapes).map(([shape, name]) => (
+              {SHAPES.map(({ id: shape }) => (
                 <button
                   key={shape}
                   onClick={() => change({ shape })}
-                  aria-label={tr(name)}
-                  title={tr(name)}
+                  aria-label={avatarLabel(shape)}
+                  title={avatarLabel(shape)}
+                  aria-pressed={shape === av.shape}
                   className={cn(
                     'grid place-items-center rounded-lg p-1 hover:bg-muted',
                     shape === av.shape && 'bg-selected',
                   )}
                 >
                   <Face
+                    variant="preview"
                     value={{
                       ...av,
                       shape,
@@ -320,7 +328,7 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
               ))}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {colors.map((color) => (
+              {avatarColors.map((color) => (
                 <button
                   key={color}
                   aria-label={color}
@@ -354,7 +362,7 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
                 label={tr('Expression')}
                 value={av.face}
                 onChange={(face) => change({ face })}
-                options={Object.entries(faces).map(([id, name]) => [id, tr(name)])}
+                options={EXPRESSIONS.map(({ id }) => [id, avatarLabel(id)])}
               />
             </div>
           </div>
@@ -370,7 +378,7 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
                   lead: members.includes(draft.lead) ? draft.lead : (members[0] ?? ''),
                 })
               }
-              createBot={() => setChild({ ...newProfile(), avatar: randomAvatar() })}
+              createBot={() => setChild(newProfile())}
             />
             {draft.members.length < 2 && (
               <p className="text-xs text-muted-foreground">

@@ -46,7 +46,8 @@ import {
   clock,
   useApp,
 } from './state'
-import { ProfileFace, randomAvatar } from './face'
+import { ProfileFace } from './face'
+import { randomAvatar } from '@shared/avatar'
 import { create } from './profiles'
 import { CodexQuota } from './codex-quota'
 import { activeTask } from '@shared/schema'

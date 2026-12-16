@@ -245,15 +245,8 @@ class AgentSessions {
           execute: async (_, args) => {
             await waitUntilResumed(flow)
 
-            const profile = newProfile()
-
-            profile.avatar.color = ['#3384fc', '#8a65eb', '#ed8352', '#36b88a'][
-              Math.floor(Math.random() * 4)
-            ]
-            profile.avatar.shape = ['cercle', 'nuage', 'squircle', 'capsule'][Math.floor(Math.random() * 4)]
-
             this.db.saveProfile({
-              ...profile,
+              ...newProfile(),
               name: args.name.trim(),
               description: args.description,
               instructions: args.instructions,
