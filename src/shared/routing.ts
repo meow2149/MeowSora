@@ -53,6 +53,29 @@ function parseMentions(members: Profile[], text: string) {
   }
 }
 
+// Only group mentions may precede the skill command. Keep the offset for completion.
+function skillToken(members: Profile[], text: string) {
+  if (!text.includes('/')) {
+    return
+  }
+
+  let offset = 0
+
+  for (const { start, end } of parseMentions(members, text).ranges) {
+    if (text.slice(offset, start).trim()) {
+      break
+    }
+
+    offset = end
+  }
+
+  const command = /^\s*\/(\S*)/u.exec(text.slice(offset))
+
+  if (command) {
+    return { name: command[1], end: offset + command[0].length }
+  }
+}
+
 function groupMembers(owner: Profile, profiles: Profile[]) {
   return owner.kind === 'group' ? profiles.filter((profile) => owner.members.includes(profile.id)) : []
 }
@@ -66,7 +89,6 @@ function routeMessage(owner: Profile, members: Profile[], text: string, reply?: 
     return {
       ranges,
       recipients: [owner],
-      automatic: false,
     }
   }
 
@@ -74,7 +96,6 @@ function routeMessage(owner: Profile, members: Profile[], text: string, reply?: 
     return {
       ranges,
       recipients: targets,
-      automatic: false,
     }
   }
 
@@ -84,7 +105,6 @@ function routeMessage(owner: Profile, members: Profile[], text: string, reply?: 
     return {
       ranges,
       recipients: [quoted],
-      automatic: false,
     }
   }
 
@@ -93,8 +113,7 @@ function routeMessage(owner: Profile, members: Profile[], text: string, reply?: 
   return {
     ranges,
     recipients,
-    automatic: owner.mode === 'Auto',
   }
 }
 
-export { groupMembers, parseMentions, routeMessage }
+export { groupMembers, parseMentions, routeMessage, skillToken }

@@ -36,7 +36,6 @@ import {
 } from './state'
 import { Face, ProfileFace } from './face'
 import { Code } from './chat-output'
-import { Tasks } from './tasks'
 
 const panelTitles = {
   files: 'Project files',
@@ -186,23 +185,17 @@ function Detail({ overlay }: { overlay: boolean }) {
                 <summary className="cursor-pointer text-muted-foreground">
                   {tr('Memories used in last reply')}
                 </summary>
-                {used.map((id) => {
-                  const memory = data.memories.find((memory) => memory.id === id)
+                {used.map((reference) => {
+                  const memory = data.memories.find((memory) => memory.reference === reference)
 
                   return (
-                    <p key={id} className="mt-2 wrap-anywhere">
+                    <p key={reference} className="mt-2 wrap-anywhere">
                       {memory ? tr(memory.scope) + ' · ' + memory.text : tr('Memory removed')}
                     </p>
                   )
                 })}
               </details>
             )}
-            <Tasks thread={thread.id} />
-            <p className="mt-4 text-xs leading-5 text-muted-foreground">
-              {tr(
-                'Full access. Bots can modify files and run commands as your system user. Your messages and relevant data are shared with the selected model and tools.',
-              )}
-            </p>
           </>
         )}
         {detail === 'sessions' && (

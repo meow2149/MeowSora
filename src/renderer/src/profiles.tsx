@@ -13,7 +13,8 @@ import { newProfile } from '@shared/schema'
 import { EXPRESSIONS, SHAPES } from '@meowsora/bloub'
 import { avatarColors, randomAvatar } from '@shared/avatar'
 import { Face, ProfileFace } from './face'
-import { Async, Modal, Row, Select, Icon, modelOptions } from './controls'
+import { Async, Modal, Row, Select, Icon } from './controls'
+import { ModelSettings } from './account-settings'
 
 type ProfileFormProps = {
   initial: Profile
@@ -40,7 +41,7 @@ function BotPicker({
   bots: Profile[]
   selected: string[]
   change: (ids: string[]) => void
-  createBot?: () => void
+  createBot: () => void
 }) {
   const [query, setQuery] = useState('')
   const [assignedOnly, setAssignedOnly] = useState(false)
@@ -73,12 +74,10 @@ function BotPicker({
         >
           {assignedOnly ? tr('Show all') : tr('{count} selected', { count: selected.length })}
         </button>
-        {createBot && (
-          <Button size="sm" variant="outline" onClick={createBot}>
-            <Plus data-icon="inline-start" />
-            {tr('New bot')}
-          </Button>
-        )}
+        <Button size="sm" variant="outline" onClick={createBot}>
+          <Plus data-icon="inline-start" />
+          {tr('New bot')}
+        </Button>
       </div>
       <Input
         type="search"
@@ -209,38 +208,6 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
     }
   }
 
-  function list(
-    k: 'servers' | 'skills',
-    items: {
-      id: string
-      name: string
-      enabled?: boolean
-    }[],
-  ) {
-    return (
-      <div className="flex max-h-40 flex-col gap-1 overflow-auto">
-        {items.map((item) => (
-          <label
-            key={item.id}
-            className="flex cursor-pointer items-center gap-2 rounded-lg p-1.5 text-sm hover:bg-muted"
-          >
-            <Checkbox
-              checked={draft[k].includes(item.id)}
-              onCheckedChange={(checked) => {
-                const next = checked ? [...draft[k], item.id] : draft[k].filter((id) => id !== item.id)
-
-                update({ [k]: next })
-              }}
-            />
-
-            {item.name}
-            {item.enabled === false && ' (' + tr('Disabled') + ')'}
-          </label>
-        ))}
-      </div>
-    )
-  }
-
   return (
     <Modal title={title} close={close} initialFocus={nameInput} className="overflow-hidden">
       {child && (
@@ -367,7 +334,7 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
             </div>
           </div>
         )}
-        {group ? (
+        {group && (
           <>
             <BotPicker
               bots={bots}
@@ -395,24 +362,26 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
                 />
               </Row>
               <Row title={tr('Routing')}>
-                <Select
+                <Select<Profile['mode']>
                   label={tr('Routing')}
                   value={draft.mode}
-                  onChange={(mode) => update({ mode: mode as Profile['mode'] })}
-                  options={['Coordinator', 'Auto', 'Manual'].map((x) => [x, tr(x)])}
+                  onChange={(mode) => update({ mode })}
+                  options={[
+                    ['Coordinator', tr('Coordinator')],
+                    ['Manual', tr('Manual')],
+                  ]}
                 />
               </Row>
             </div>
           </>
-        ) : (
-          <Row title={tr('Description')}>
-            <Input
-              value={description(draft)}
-              placeholder={tr('Role and expertise')}
-              onChange={(e) => update({ description: e.target.value })}
-            />
-          </Row>
         )}
+        <Row title={tr('Description')}>
+          <Input
+            value={description(draft)}
+            placeholder={tr('Role and expertise')}
+            onChange={(e) => update({ description: e.target.value })}
+          />
+        </Row>
         <Row title={group ? tr('Group instructions') : tr('System prompt')}>
           <Textarea
             value={
@@ -428,33 +397,7 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
             onChange={(e) => update({ instructions: e.target.value })}
           />
         </Row>
-        {!group && (
-          <div className="grid grid-cols-[1fr_120px] gap-3">
-            <Row title={tr('Model')}>
-              <Select
-                label={tr('Model')}
-                value={draft.model}
-                options={[['', tr('Default model')], ...modelOptions(data.connections)]}
-                onChange={(model) => update({ model })}
-              />
-              {existing && draft.model !== initial.model && (
-                <span className="text-xs text-muted-foreground">
-                  {tr(
-                    'Future requests send chat history, attachments and relevant memories to this model.',
-                  )}
-                </span>
-              )}
-            </Row>
-            <Row title={tr('Thinking level')}>
-              <Select
-                label={tr('Thinking level')}
-                value={draft.thinking}
-                onChange={(v) => update({ thinking: v as Profile['thinking'] })}
-                options={['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].map((v) => [v, tr(v)])}
-              />
-            </Row>
-          </div>
-        )}
+        {!group && <ModelSettings value={draft} update={update} inherit />}
         <Row title={tr('Working folder')}>
           <div className="flex min-w-0 items-center gap-1">
             <Button
@@ -476,10 +419,6 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
             )}
           </div>
         </Row>
-        {!group && data.skills.length > 0 && <Row title={tr('Skills')}>{list('skills', data.skills)}</Row>}
-        {!group && data.servers.length > 0 && (
-          <Row title={tr('MCP servers')}>{list('servers', data.servers)}</Row>
-        )}
       </FieldGroup>
       <div className="flex shrink-0 justify-end gap-2">
         <Button variant="outline" onClick={close}>
@@ -493,4 +432,4 @@ function ProfileForm({ initial, finish }: ProfileFormProps) {
   )
 }
 
-export { create, BotPicker, ProfileForm }
+export { create, ProfileForm }

@@ -11,7 +11,18 @@ import { Async, Icon, Row, Select } from './controls'
 import { call, run, openChat, time, room } from './state'
 
 function Memories() {
+  const { codex } = room().data
+
+  if (codex.status !== 'ready') {
+    return <p className="text-muted-foreground">{tr('Sign in with ChatGPT to manage memories.')}</p>
+  }
+
+  return <MemoryEditor key={codex.accountEpoch} />
+}
+
+function MemoryEditor() {
   const { data, owner } = room()
+  const { accountEpoch } = data.codex
 
   const [query, setQuery] = useState('')
   const [only, setOnly] = useState(false)
@@ -57,13 +68,16 @@ function Memories() {
 
   async function saveMemory() {
     await call('saveMemory', {
-      id: existing?.id ?? crypto.randomUUID(),
-      scope,
-      target: id,
-      text,
-      always,
-      source: existing?.source ?? 'Manual',
-      time: Date.now(),
+      accountEpoch,
+      memory: {
+        id: existing?.id ?? crypto.randomUUID(),
+        scope,
+        target: id,
+        text,
+        always,
+        source: existing?.source ?? 'Manual',
+        time: Date.now(),
+      },
     })
 
     resetEditor()
@@ -137,7 +151,11 @@ function Memories() {
                 setText(m.text)
               }}
             />
-            <Icon label={tr('Delete')} icon={Trash2} onClick={() => run(call('forget', m.id))} />
+            <Icon
+              label={tr('Delete')}
+              icon={Trash2}
+              onClick={() => run(call('forget', { accountEpoch, id: m.id }))}
+            />
           </div>
           <p className="wrap-anywhere select-text">{m.text}</p>
         </section>
@@ -147,7 +165,7 @@ function Memories() {
           variant="destructive"
           onClick={() => {
             if (confirm(tr('Clear all memories for the selected scope?'))) {
-              run(call('clearMemory', { scope, target: id }))
+              run(call('clearMemory', { accountEpoch, scope, target: id }))
             }
           }}
         >

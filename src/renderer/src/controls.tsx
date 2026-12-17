@@ -25,8 +25,6 @@ import {
 import { ChevronLeft, ChevronRight, LoaderCircle } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from 'cn'
-import { modelKey } from '@shared/schema'
-import type { Connection } from '@shared/schema'
 import { error, useApp, navigate } from './state'
 
 type Choice =
@@ -262,18 +260,6 @@ function Select<Value extends string>({
   )
 }
 
-function modelOptions(list: Connection[]): [string, string][] {
-  return list.flatMap((c) =>
-    c.models.map((m): [string, string] => [
-      modelKey(c.id, m),
-      c.name +
-        (list.filter((v) => v.name === c.name).length > 1 ? ' #' + c.id.slice(0, 7) : '') +
-        ' / ' +
-        m,
-    ]),
-  )
-}
-
 function Async({
   children,
   onClick,
@@ -315,5 +301,5 @@ function Blank({ title, detail }: { title: string; detail?: string }) {
   )
 }
 
-export { titleBar, Navigation, Icon, Menu, Modal, Row, Select, modelOptions, Async, Blank }
+export { titleBar, Navigation, Icon, Menu, Modal, Row, Select, Async, Blank }
 export type { Choice }

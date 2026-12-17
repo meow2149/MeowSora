@@ -2,7 +2,7 @@ import { locale, setLanguage, tr } from '@shared/i18n'
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { Bridge, Event } from '@shared/ipc'
-import type { Message, Profile, Snapshot, Login, UpdateState } from '@shared/schema'
+import type { Message, Profile, Snapshot, UpdateState } from '@shared/schema'
 
 declare global {
   interface Window {
@@ -12,10 +12,8 @@ declare global {
 
 type Page =
   | 'General'
-  | 'Providers'
-  | 'Tasks'
-  | 'Skills'
-  | 'MCP'
+  | 'Account & model'
+  | 'Extensions'
   | 'Memory'
   | 'Usage'
   | 'Shortcuts'
@@ -32,7 +30,6 @@ type UI = {
   editor?: Profile
   detail?: 'sessions' | 'files' | 'info'
   settingsQuery: string
-  login?: Login
   update?: UpdateState
   search: boolean
   sidebar: boolean
@@ -207,7 +204,14 @@ async function openChat(id: string, anchor?: string, navigating = false) {
     return
   }
 
-  patch({ messages })
+  // A live reply may advance while the engine loads the earlier turns.
+  const updates = new Map(state().messages.map((message) => [message.id, message]))
+
+  patch({
+    messages: [...messages.filter((message) => !updates.has(message.id)), ...updates.values()].sort(
+      (a, b) => a.time - b.time,
+    ),
+  })
 
   if (anchor) {
     // Wait for React and the scroller to lay out the new message list.
@@ -303,8 +307,6 @@ function onEvent(event: Event) {
     patch({ update: event.value })
   } else if (event.kind === 'alert') {
     toast.error(tr(event.text))
-  } else if (event.kind === 'login') {
-    patch({ login: event.value })
   }
 }
 

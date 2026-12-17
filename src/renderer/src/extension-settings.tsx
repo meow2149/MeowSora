@@ -10,44 +10,59 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import { Async, Icon, Modal, Row, Blank } from './controls'
-import { BotPicker } from './profiles'
+import { cn } from 'cn'
 
-function Assignment({ kind, id }: { kind: 'skills' | 'servers'; id: string }) {
-  const bots = useApp((s) => snapshot(s).profiles).filter((p) => p.kind === 'bot')
-
-  const [selected, setSelected] = useState<string[]>()
-
-  const assigned = bots.filter((bot) => bot[kind].includes(id)).map((p) => p.id)
+function Extensions() {
+  const [section, setSection] = useState<'Skills' | 'MCP'>('Skills')
+  const [search, setSearch] = useState('')
+  const filter = search.trim().toLowerCase()
 
   return (
     <>
-      <Button size="sm" variant="outline" className="self-start" onClick={() => setSelected(assigned)}>
-        {tr('Assign to bots')} · {assigned.length}
-      </Button>
-      {selected && (
-        <Modal title={tr('Assign to bots')} close={() => setSelected(undefined)}>
-          <BotPicker bots={bots} selected={selected} change={setSelected} />
-          <Async
-            onClick={async () => {
-              await call('assign', {
-                kind,
-                id,
-                bots: selected,
-              })
-              setSelected(undefined)
-              toast.success(tr('Assignments saved'))
-            }}
-          >
-            {tr('Save assignments')}
-          </Async>
-        </Modal>
-      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <nav aria-label={tr('Extensions')} className="flex items-center gap-1 rounded-xl bg-surface p-1">
+          {(['Skills', 'MCP'] as const).map((name) => (
+            <button
+              key={name}
+              aria-current={name === section ? 'page' : undefined}
+              className={cn(
+                'h-7 rounded-lg px-4 text-sm font-medium',
+                section === name ? 'bg-selected' : 'text-muted-foreground hover:bg-accent',
+              )}
+              onClick={() => {
+                setSection(name)
+                setSearch('')
+              }}
+            >
+              {tr(name)}
+            </button>
+          ))}
+        </nav>
+        <Input
+          type="search"
+          className="ml-auto w-48 rounded-full"
+          aria-label={tr('Search extensions')}
+          placeholder={tr('Search extensions')}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <Async variant="outline" onClick={() => call('refreshExtensions', null)}>
+          <RefreshCw /> {tr('Refresh')}
+        </Async>
+      </div>
+      <p className="text-sm text-muted-foreground">
+        {tr('All bots in MeowSora can use enabled extensions.')}
+      </p>
+      {section === 'Skills' ? <Skills filter={filter} /> : <Servers filter={filter} />}
     </>
   )
 }
 
-function Skills() {
-  const list = useApp((s) => snapshot(s).skills)
+function Skills({ filter }: { filter: string }) {
+  const skills = useApp((s) => snapshot(s).skills)
+  const list = skills.filter((skill) =>
+    [skill.name, skill.description, skill.source].some((text) => text.toLowerCase().includes(filter)),
+  )
 
   const [src, setSource] = useState('')
   const [view, setView] = useState<{ name: string; body: string }>()
@@ -73,7 +88,7 @@ function Skills() {
             }
           />
           <Async
-            disabled={!src}
+            disabled={!src.trim()}
             onClick={async () => {
               const name = await call('skill', { source: src.trim() })
 
@@ -92,9 +107,7 @@ function Skills() {
           </pre>
         </Modal>
       )}
-      <p className="text-xs text-muted-foreground">
-        {tr('Assign a skill to a bot, then type / in a chat to use it.')}
-      </p>
+      <p className="text-xs text-muted-foreground">{tr('Type / in a chat to use a skill.')}</p>
       {list.map((s) => (
         <section className="flex flex-col gap-2 border-t pt-3" key={s.id}>
           <div className="flex items-center gap-2">
@@ -129,7 +142,6 @@ function Skills() {
             {s.source}
           </button>
           <div className="flex flex-wrap gap-2">
-            <Assignment id={s.id} kind="skills" />
             <Button
               size="sm"
               variant="outline"
@@ -141,15 +153,18 @@ function Skills() {
           </div>
         </section>
       ))}
-      {!list.length && <Blank title={tr('No installed skills')} />}
+      {!list.length && <Blank title={tr(filter ? 'No matching extensions' : 'No installed skills')} />}
     </>
   )
 }
 
-function Servers() {
-  const list = useApp((s) => snapshot(s).servers)
+function Servers({ filter }: { filter: string }) {
+  const servers = useApp((s) => snapshot(s).servers)
+  const list = servers.filter((server) =>
+    [server.name, ...server.tools, ...server.resources].some((text) => text.toLowerCase().includes(filter)),
+  )
 
-  const [form, setForm] = useState(!list.length)
+  const [form, setForm] = useState(!servers.length)
   const [name, setName] = useState('')
   const [json, setJson] = useState('')
   const [id, setId] = useState('')
@@ -188,7 +203,7 @@ function Servers() {
             {id &&
               tr('Blank protected values keep their existing contents. Delete a key to remove it.') + ' '}
             {tr(
-              'Supports stdio, Streamable HTTP, environment variables, headers and OAuth. Browser access requires your own Playwright MCP installation.',
+              'Use command for stdio or url for Streamable HTTP. Reference environment variables with env_vars, env_http_headers or bearer_token_env_var. Do not paste secrets.',
             )}
           </p>
           <div className="flex justify-end gap-2">
@@ -216,6 +231,7 @@ function Servers() {
           {tr('Add server')}
         </Button>
       )}
+      {!form && !list.length && <Blank title={tr(filter ? 'No matching extensions' : 'No servers')} />}
       {!form &&
         list.map((s) => (
           <section key={s.id} className="flex flex-col gap-2 border-t pt-3">
@@ -232,6 +248,11 @@ function Servers() {
               <span className="flex-1 text-xs text-muted-foreground">
                 {s.transport === 'http' ? 'Streamable HTTP' : 'stdio'}
               </span>
+              {s.enabled && s.transport === 'http' && (
+                <Async variant="outline" onClick={() => call('loginServer', s.id)}>
+                  {tr('Authorize')}
+                </Async>
+              )}
               <Async
                 disabled={!s.enabled}
                 variant="outline"
@@ -264,7 +285,6 @@ function Servers() {
                 }}
               />
             </div>
-            <Assignment id={s.id} kind="servers" />
             {s.tools.length + s.resources.length > 0 && (
               <details className="text-xs leading-5 text-muted-foreground">
                 <summary>
@@ -286,4 +306,4 @@ function Servers() {
   )
 }
 
-export { Skills, Servers }
+export { Extensions }

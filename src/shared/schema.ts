@@ -3,7 +3,24 @@ import { avatar, randomAvatar } from './avatar'
 
 type Profile = z.infer<typeof profile>
 
-type Connection = z.infer<typeof connection>
+type Model = {
+  id: string
+  name: string
+  efforts: string[]
+  defaultEffort: string
+  vision: boolean
+  isDefault: boolean
+}
+
+type CodexState = {
+  accountEpoch: number
+  status: 'connecting' | 'signedOut' | 'signingIn' | 'ready' | 'error'
+  email: string
+  plan: string
+  version: string
+  error: string
+  models: Model[]
+}
 
 type CodexWindow = {
   remaining: number
@@ -41,7 +58,6 @@ type Trace = {
   input: string
   output: string
   state: string
-  change?: string
   changes?: { id: string; path: string }[]
   exitCode?: number | null
   tracking?: string
@@ -55,6 +71,10 @@ type Message = {
   text: string
   time: number
   task: string
+  codexThread?: string
+  localOnly?: true
+  folder?: string
+  turnId?: string
   reply?: string
   attachments?: Attachment[]
   trace?: Trace[]
@@ -73,15 +93,12 @@ type Task = {
   root: string
   title: string
   time: number
-  status: 'Queued' | 'Running' | 'Paused' | 'Completed' | 'Cancelled' | 'Failed' | 'Interrupted' | 'Waiting'
+  status: 'Queued' | 'Running' | 'Completed' | 'Cancelled' | 'Failed' | 'Interrupted'
   parent?: string
   from?: string
-  result?: string
   request: string
   folder: string
-  depends?: string[]
   started: boolean
-  automatic: boolean
   recipients: string[]
   bindings: Record<string, string>
   check?: string
@@ -94,8 +111,6 @@ type Usage = {
   owner: string
   task: string
   message: string
-  provider: string
-  connection: string
   model: string
   time: number
   input: number
@@ -103,7 +118,6 @@ type Usage = {
   cacheRead: number
   cacheWrite: number
   total: number | null
-  cost: number | null
 }
 
 type UsageDay = { total: number | null; missing: number }
@@ -118,9 +132,7 @@ type UsageSummary = {
   cacheRead: number
   cacheWrite: number
   total: number | null
-  cost: number | null
   models: {
-    provider: string
     model: string
     total: number | null
   }[]
@@ -149,20 +161,12 @@ type Snapshot = {
   profiles: Profile[]
   threads: Thread[]
   tasks: Task[]
-  connections: Connection[]
+  codex: CodexState
   skills: Skill[]
   servers: Server[]
-  memories: Memory[]
+  memories: (Memory & { reference: string })[]
   prefs: Prefs
   workspace: string
-}
-
-type Login = {
-  id: string
-  text: string
-  url?: string
-  ask?: boolean
-  options?: { id: string; label: string }[]
 }
 
 type Change = {
@@ -170,14 +174,8 @@ type Change = {
   path: string
   diff: string
   task: string
+  verified?: boolean
   restored?: boolean
-}
-
-type Catalog = {
-  id: string
-  name: string
-  oauth: boolean
-  models: string[]
 }
 
 type UpdateState =
@@ -201,13 +199,11 @@ const profile = z.object({
   description: z.string(),
   instructions: z.string(),
   model: z.string(),
-  thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']),
+  thinking: z.string().max(64),
   folder: z.string(),
-  skills: ids,
-  servers: ids,
   members: ids,
   lead: z.string(),
-  mode: z.enum(['Coordinator', 'Auto', 'Manual']),
+  mode: z.enum(['Coordinator', 'Manual']),
   pinned: z.boolean(),
   archived: z.boolean(),
   rank: z.number(),
@@ -230,10 +226,8 @@ function newProfile(kind: Profile['kind'] = 'bot', key: string = crypto.randomUU
     description: '',
     instructions: '',
     model: '',
-    thinking: 'medium',
+    thinking: '',
     folder: '',
-    skills: [],
-    servers: [],
     members: [],
     lead: '',
     mode: 'Coordinator',
@@ -241,21 +235,6 @@ function newProfile(kind: Profile['kind'] = 'bot', key: string = crypto.randomUU
     archived: false,
     rank: Date.now(),
   }
-}
-
-const connection = z.object({
-  id,
-  name,
-  provider: id,
-  baseUrl: z.string(),
-  models: ids,
-  auth: z.enum(['key', 'oauth', 'local']),
-  vision: z.boolean(),
-  window: z.number().int().min(2048).max(4000000),
-})
-
-function isCodexSubscription(connection: Connection) {
-  return connection.provider === 'openai-codex' && connection.auth === 'oauth' && !connection.baseUrl
 }
 
 const memory = z.object({
@@ -272,6 +251,7 @@ const prefs = z.object({
   language: z.enum(['system', 'en', 'zh-CN']),
   theme: z.enum(['system', 'light', 'dark']),
   model: z.string(),
+  thinking: z.string().max(64),
   notify: z.boolean(),
   launch: z.boolean(),
   background: z.boolean(),
@@ -282,47 +262,25 @@ const maxAttachmentCount = 20
 const maxAttachmentBytes = 25 * 1024 * 1024
 
 function activeTask(status: Task['status']) {
-  return status === 'Running' || status === 'Queued' || status === 'Paused' || status === 'Waiting'
-}
-
-function modelKey(id: string, model: string) {
-  return id + ':' + model
-}
-
-function selectedModel(connections: Connection[], key: string) {
-  const conn = connections.find((connection) => key.startsWith(connection.id + ':'))
-  const model = key.slice(key.indexOf(':') + 1)
-
-  if (!conn || !conn.models.includes(model)) {
-    throw Error(
-      key
-        ? 'Model unavailable. Choose a replacement before sending.'
-        : 'Connect a model in Settings to continue.',
-    )
-  }
-
-  return { conn, model }
+  return status === 'Running' || status === 'Queued'
 }
 
 export {
   profile,
   newProfile,
-  connection,
-  isCodexSubscription,
   memory,
   prefs,
   maxAttachmentCount,
   maxAttachmentBytes,
   activeTask,
-  modelKey,
-  selectedModel,
   id,
   ids,
   name,
 }
 export type {
   Profile,
-  Connection,
+  CodexState,
+  Model,
   CodexWindow,
   Memory,
   Prefs,
@@ -336,8 +294,6 @@ export type {
   Skill,
   Server,
   Snapshot,
-  Login,
   Change,
-  Catalog,
   UpdateState,
 }

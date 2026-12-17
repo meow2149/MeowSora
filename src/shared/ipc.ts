@@ -1,14 +1,12 @@
 import { z } from 'zod'
-import { id, ids, name, profile, prefs, connection, memory, maxAttachmentCount } from './schema'
+import { id, ids, name, profile, prefs, memory, maxAttachmentCount } from './schema'
 import type {
   UpdateState,
   Prefs,
   Message,
-  Login,
   Snapshot,
   UsageSummary,
   CodexWindow,
-  Catalog,
   Change,
   Attachment,
 } from './schema'
@@ -17,7 +15,6 @@ type Event =
   | { kind: 'update'; value: UpdateState }
   | { kind: 'change' }
   | { kind: 'message'; message: Message }
-  | { kind: 'login'; value: Login }
   | { kind: 'alert'; text: string }
   | { kind: 'shortcut'; key: string }
 
@@ -32,7 +29,7 @@ type Request<K extends Method = Method> = {
 
 type WorkerRequest = Request & { id: string; path?: string }
 
-type WorkerCommand = WorkerRequest | { init: string } | { shutdown: true }
+type WorkerCommand = WorkerRequest | { shutdown: true }
 
 type WorkerReply = { value: unknown } | { error: string }
 
@@ -52,10 +49,6 @@ type Results = {
   serverConfig: string
   thread: Message[]
   newThread: string
-  catalog: Catalog[]
-  models: string[]
-  connect: string
-  login: string[]
   send: string
   change: Change
   files: {
@@ -68,7 +61,6 @@ type Results = {
   pick: string[]
   attach: Attachment
   search: Message[]
-  test: string
   testServer: string
   update: UpdateState
   skill: string
@@ -94,12 +86,12 @@ type Bridge = {
   listen: (handler: (event: Event) => void) => () => void
 }
 
-const secret = z.string().max(20000)
+const accountEpoch = z.int().nonnegative()
 
 const commands = {
   snapshot: z.null(),
   usage: z.number().int().nonnegative(),
-  codexQuota: id,
+  codexQuota: z.null(),
 
   thread: id,
   sourceThread: id,
@@ -121,24 +113,21 @@ const commands = {
   }),
   control: z.object({
     id,
-    op: z.enum(['pause', 'resume', 'stop']),
+    op: z.literal('stop'),
   }),
 
   settings: prefs,
-  catalog: z.null(),
-  connect: z.object({ value: connection, key: secret }),
-  models: z.object({ value: connection, key: secret }),
-  test: z.object({ value: connection, key: secret }),
-  disconnect: id,
-  login: z.object({ id, provider: id }),
-  answer: z.object({
-    id,
-    value: z.string().nullable(),
-  }),
+  login: z.null(),
+  cancelLogin: z.null(),
+  logout: z.null(),
+  refreshCodex: z.null(),
+  refreshExtensions: z.null(),
+  loginServer: id,
 
-  saveMemory: memory,
-  forget: id,
+  saveMemory: z.object({ accountEpoch, memory }),
+  forget: z.object({ accountEpoch, id }),
   clearMemory: z.object({
+    accountEpoch,
     scope: memory.shape.scope,
     target: z.string(),
   }),
@@ -149,11 +138,6 @@ const commands = {
   }),
   skillText: id,
   toggleSkill: id,
-  assign: z.object({
-    kind: z.enum(['skills', 'servers']),
-    id,
-    bots: ids,
-  }),
   serverConfig: id,
   deleteSkill: id,
   server: z.object({

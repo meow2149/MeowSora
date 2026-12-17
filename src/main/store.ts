@@ -1,12 +1,12 @@
 import { activeTask, newProfile, profile } from '../shared/schema'
 import { activityStart, dayKey } from '../shared/calendar'
+import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import type {
   Attachment,
   Change,
-  Connection,
   Memory,
   Message,
   Prefs,
@@ -20,29 +20,37 @@ import type {
   UsageSummary,
 } from '../shared/schema'
 
+type Session = {
+  id: string
+  thread: string
+  bot: string
+  codexId: string
+  account: string
+  folder: string
+  contextKey: string
+  through: number
+  pending?: string[]
+  active: boolean
+  tokens?: Pick<Usage, 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'total'>
+}
+
 type Records = {
-  summary: {
-    id: string
-    offset: number
-    hash: string
-    text: string
-  }
+  pendingDelete: { id: string }
+  pendingAttachment: { id: string; name: string }
+  session: Session
   profile: Profile
   thread: Thread
   message: Message
   task: Task
   usage: Usage
-  connection: Connection
   skill: Skill
   server: Server
-  memory: Memory
   settings: Prefs
   attachment: Attachment
   change: Change & {
     before: string | null
     after: string | null
   }
-  secret: string
 }
 
 type Kind = keyof Records
@@ -57,12 +65,30 @@ const defaults: Prefs = {
   notify: true,
   launch: false,
   model: '',
+  thinking: '',
   background: true,
   updates: true,
 }
 
+function memoryKey(memory: Memory) {
+  return JSON.stringify([memory.scope, memory.target, memory.text.trim().toLowerCase()])
+}
+
+// Imported IDs can repeat across workspaces. A chat reference must only resolve
+// to the memory that was available to the account that generated the reply.
+function memoryReference(account: string, id: string) {
+  return createHash('sha256')
+    .update(JSON.stringify([account, id]))
+    .digest('hex')
+}
+
 function scrub(text: string) {
   return text
+    .replace(/(\b[a-z][\w+.-]*:\/\/)[^/?#@\s]*:[^/?#@\r\n]*@/gi, '$1[redacted]@')
+    .replace(
+      /-----BEGIN (?:[\w-]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[\w-]+ )*PRIVATE KEY-----|$)/g,
+      '[redacted]',
+    )
     .replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[\w-]{15,}|github_pat_[\w-]+)\b/g, '[redacted]')
     .replace(
       /((?:authorization|[\w-]*(?:api[_-]?key|token|password|secret))["']?\s*[:=]\s*["']?(?:bearer )?)[^"';,\s}]+/gi,
@@ -75,13 +101,24 @@ class Store {
   readonly workspace: string
 
   constructor(readonly dir: string) {
-    this.workspace = join(dir, 'Workspace')
+    this.workspace = join(dir, 'workspace')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
     mkdirSync(this.workspace, { recursive: true })
-    this.db = new DatabaseSync(join(dir, 'workspace.sqlite'))
+    this.db = new DatabaseSync(join(dir, 'meowsora.sqlite'))
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
-    CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL,id TEXT NOT NULL,owner TEXT,stamp INTEGER,body TEXT NOT NULL,PRIMARY KEY(kind,id));
+    CREATE TABLE IF NOT EXISTS records (position INTEGER PRIMARY KEY,kind TEXT NOT NULL,id TEXT NOT NULL,owner TEXT,stamp INTEGER,body TEXT NOT NULL,UNIQUE(kind,id));
     CREATE INDEX IF NOT EXISTS record_owner ON records(kind,owner,stamp);
+    CREATE TABLE IF NOT EXISTS memories (
+      account TEXT NOT NULL CHECK (length(account)>0),
+      id TEXT NOT NULL,
+      body TEXT NOT NULL,
+      PRIMARY KEY(account,id)
+    );
     CREATE VIRTUAL TABLE IF NOT EXISTS lookup USING fts5(kind UNINDEXED,id UNINDEXED,text,tokenize='trigram');
+    CREATE VIEW IF NOT EXISTS entries AS
+      SELECT r.position, r.kind, r.id, r.stamp, r.owner,
+        CASE WHEN r.kind='message' THEN json_set(r.body,'$.text',l.text) ELSE r.body END AS body
+      FROM records r LEFT JOIN lookup l ON r.position=l.rowid;
     PRAGMA user_version=1;`)
 
     this.batch(() => {
@@ -124,12 +161,16 @@ class Store {
         }
       }
 
-      for (const server of this.all('server')) {
-        if (server.status === 'Connected') {
-          this.put('server', { ...server, status: 'Disconnected' })
-        }
-      }
+      this.resetServerConnections()
     })
+  }
+
+  resetServerConnections() {
+    for (const server of this.all('server')) {
+      if (server.status !== 'Disconnected' || server.tools.length || server.resources.length) {
+        this.put('server', { ...server, status: 'Disconnected', tools: [], resources: [] })
+      }
+    }
   }
 
   batch<T>(fn: () => T): T {
@@ -149,9 +190,9 @@ class Store {
   }
 
   put<K extends Kind>(kind: K, value: Records[K], key?: string) {
-    // Settings and encrypted secrets use an explicit key. All other records own their ID.
-    const data = typeof value === 'object' ? value : undefined
-    const id = data && 'id' in data ? data.id : key
+    // Settings use an explicit key. All other records own their ID.
+    const data = value
+    const id = 'id' in data ? data.id : key
 
     if (!id) {
       throw Error('A record key is required.')
@@ -159,28 +200,44 @@ class Store {
 
     let owner = ''
 
-    if (data && 'thread' in data) {
+    if ('thread' in data) {
       owner = data.thread
-    } else if (data && 'owner' in data) {
+    } else if ('owner' in data) {
       owner = data.owner
     }
 
-    const stamp = data && 'time' in data ? data.time : 0
+    const stamp = 'time' in data ? data.time : 0
 
-    this.db
-      .prepare('INSERT OR REPLACE INTO records(kind,id,owner,stamp,body) VALUES(?,?,?,?,?)')
-      .run(kind, id, owner, stamp, JSON.stringify(value))
+    // Keep message text in one searchable projection. Codex owns private turns.
+    // The group timeline also uses this index, with its ordering and authors in records.
+    const message =
+      kind === 'message' && 'text' in data && typeof data.text === 'string' ? data.text : undefined
+    const body = JSON.stringify(message !== undefined ? { ...data, text: undefined } : data)
+    const save = () => {
+      const row = this.db
+        .prepare(`INSERT INTO records(kind,id,owner,stamp,body) VALUES(?,?,?,?,?)
+        ON CONFLICT(kind,id) DO UPDATE SET owner=excluded.owner,stamp=excluded.stamp,body=excluded.body
+        RETURNING position`)
+        .get(kind, id, owner, stamp, body)
 
-    if ((kind === 'memory' || kind === 'message') && data && 'text' in data) {
-      this.db.prepare('DELETE FROM lookup WHERE kind=? AND id=?').run(kind, id)
-      this.db.prepare('INSERT INTO lookup VALUES(?,?,?)').run(kind, id, data.text)
+      if (message !== undefined && row) {
+        this.db
+          .prepare('INSERT OR REPLACE INTO lookup(rowid,kind,id,text) VALUES(?,?,?,?)')
+          .run(Number(row.position), kind, id, message)
+      }
+    }
+
+    if (message !== undefined && !this.db.isTransaction) {
+      this.batch(save)
+    } else {
+      save()
     }
 
     return value
   }
 
   find<K extends Kind>(kind: K, id: string): Records[K] | undefined {
-    const row = this.db.prepare('SELECT body FROM records WHERE kind=? AND id=?').get(kind, id)
+    const row = this.db.prepare('SELECT body FROM entries WHERE kind=? AND id=?').get(kind, id)
 
     return row ? JSON.parse(String(row.body)) : undefined
   }
@@ -198,20 +255,57 @@ class Store {
   all<K extends Kind>(kind: K, owner?: string): Records[K][] {
     const rows =
       owner === undefined
-        ? this.db.prepare('SELECT body FROM records WHERE kind=? ORDER BY stamp,rowid').all(kind)
+        ? this.db.prepare('SELECT body FROM entries WHERE kind=? ORDER BY stamp,position').all(kind)
         : this.db
-            .prepare('SELECT body FROM records WHERE kind=? AND owner=? ORDER BY stamp,rowid')
+            .prepare('SELECT body FROM entries WHERE kind=? AND owner=? ORDER BY stamp,position')
             .all(kind, owner)
 
     return rows.map((r) => JSON.parse(String(r.body)))
   }
 
   remove(kind: Kind, id: string) {
-    this.db.prepare('DELETE FROM records WHERE kind=? AND id=?').run(kind, id)
-
-    if (kind === 'memory' || kind === 'message') {
-      this.db.prepare('DELETE FROM lookup WHERE kind=? AND id=?').run(kind, id)
+    if (kind === 'message') {
+      this.db
+        .prepare('DELETE FROM lookup WHERE rowid=(SELECT rowid FROM records WHERE kind=? AND id=?)')
+        .run(kind, id)
     }
+
+    this.db.prepare('DELETE FROM records WHERE kind=? AND id=?').run(kind, id)
+  }
+
+  // Imported history has no local tasks. Keep unsent requests and unfinished
+  // replies visible without promoting them to conversation context on import.
+  historyStatus(message: Message) {
+    if (message.localOnly || message.status || message.error) {
+      return 'excluded'
+    }
+
+    if (!message.bot && message.task) {
+      const task = this.find('task', message.task)
+
+      if (!task?.started) {
+        return task && activeTask(task.status) ? 'pending' : 'excluded'
+      }
+    }
+
+    return 'published'
+  }
+
+  latestMessageTime(thread: string) {
+    const latest = this.db
+      .prepare("SELECT MAX(stamp) AS time FROM records WHERE kind='message' AND owner=?")
+      .get(thread)
+
+    return Number(latest?.time ?? 0)
+  }
+
+  activeTasks(): Task[] {
+    const rows = this.db
+      .prepare(`SELECT body FROM records WHERE kind='task'
+      AND json_extract(body,'$.status') IN ('Queued','Running') ORDER BY stamp DESC,position DESC`)
+      .all()
+
+    return rows.map((row) => JSON.parse(String(row.body)))
   }
 
   search(text: string) {
@@ -235,7 +329,38 @@ class Store {
     return rows.map((r) => this.get('message', String(r.id)))
   }
 
-  remember(m: Memory) {
+  // Every scope, including Global, belongs to one ChatGPT user and workspace.
+  // Keep this identity out of the editable memory payload and portable archives.
+  memories(account: string): Memory[] {
+    const rows = this.db
+      .prepare('SELECT body FROM memories WHERE account=? ORDER BY rowid DESC')
+      .all(account)
+
+    return rows.map((row) => JSON.parse(String(row.body)))
+  }
+
+  findMemory(account: string, id: string): Memory | undefined {
+    const row = this.db.prepare('SELECT body FROM memories WHERE account=? AND id=?').get(account, id)
+
+    return row ? JSON.parse(String(row.body)) : undefined
+  }
+
+  forget(account: string, id: string) {
+    this.db.prepare('DELETE FROM memories WHERE account=? AND id=?').run(account, id)
+  }
+
+  clearMemories(account: string, scope: Memory['scope'], target: string) {
+    this.db
+      .prepare(`DELETE FROM memories WHERE account=? AND json_extract(body,'$.scope')=?
+      AND json_extract(body,'$.target')=?`)
+      .run(account, scope, target)
+  }
+
+  remember(account: string, m: Memory) {
+    if (!account) {
+      throw Error('Sign in with ChatGPT to manage memories.')
+    }
+
     const text = scrub(m.text.trim())
 
     if (!text) {
@@ -245,19 +370,24 @@ class Store {
       throw Error('Credentials cannot be saved as memories.')
     }
 
-    const same = this.all('memory').find(
-      (e) => e.scope === m.scope && e.target === m.target && e.text.toLowerCase() === text.toLowerCase(),
-    )
+    const key = memoryKey(m)
+    const same = this.memories(account).find((entry) => memoryKey(entry) === key)
 
-    return this.put('memory', {
+    const memory = {
       ...m,
       id: same?.id ?? m.id,
       time: Date.now(),
       text,
-    })
+    }
+
+    this.db
+      .prepare('INSERT OR REPLACE INTO memories(account,id,body) VALUES(?,?,?)')
+      .run(account, memory.id, JSON.stringify(memory))
+
+    return memory
   }
 
-  relevant(profile: Profile, query: string) {
+  relevant(account: string, profile: Profile, query: string) {
     function words(input: string) {
       const raw = input.toLowerCase().match(/[\p{L}\d]+/gu) ?? []
 
@@ -287,8 +417,7 @@ class Store {
       return Array.from(words(memory.text)).reduce((s, w) => s + Number(terms.has(w)), 0)
     }
 
-    return this.all('memory')
-      .reverse()
+    return this.memories(account)
       .filter(
         (m) =>
           m.scope === 'Global' ||
@@ -303,7 +432,7 @@ class Store {
       .map((x) => x.m)
   }
 
-  recall(profile: Profile, query: string, memories = this.relevant(profile, query)) {
+  formatMemories(memories: Memory[]) {
     return memories
       .map((memory) => memory.scope + ' [' + memory.id + ']: ' + memory.text)
       .join('\n')
@@ -363,6 +492,17 @@ class Store {
 
     const existing = this.find('profile', parsed.id)
 
+    if (
+      existing &&
+      this.activeTasks().some(
+        (task) =>
+          this.get('thread', task.thread).owner === existing.id ||
+          Object.hasOwn(task.bindings, existing.id),
+      )
+    ) {
+      throw Error('Stop the current reply before editing this contact.')
+    }
+
     if (existing && existing.kind !== parsed.kind) {
       throw Error('Invalid profile type.')
     }
@@ -371,6 +511,16 @@ class Store {
     }
 
     this.batch(() => {
+      if (existing && (parsed.folder !== existing.folder || existing.kind === 'group')) {
+        for (const thread of this.all('thread', parsed.id)) {
+          for (const session of this.all('session', thread.id)) {
+            if (parsed.folder !== existing.folder || !parsed.members.includes(session.bot)) {
+              this.put('session', { ...session, active: false })
+            }
+          }
+        }
+      }
+
       this.put('profile', parsed)
 
       if (!existing) {
@@ -383,16 +533,50 @@ class Store {
     const thread = this.get('thread', id)
 
     if (this.all('task', id).some((x) => activeTask(x.status))) {
-      throw Error('Stop tasks before deleting this chat.')
+      throw Error('Stop the current reply before deleting this chat.')
     }
 
-    for (const k of ['message', 'task'] as const) {
+    const tasks = new Set(this.all('task', id).map((task) => task.id))
+    const files = new Set(
+      this.all('message', id).flatMap((m) => m.attachments?.map((file) => file.id) ?? []),
+    )
+
+    if (files.size) {
+      for (const row of this.db
+        .prepare(`SELECT json_extract(f.value,'$.id') AS id
+        FROM records r, json_each(r.body,'$.attachments') f WHERE r.kind='message' AND r.owner<>?`)
+        .iterate(id)) {
+        files.delete(String(row.id))
+      }
+
+      for (const fileId of files) {
+        const file = this.find('attachment', fileId)
+
+        if (file) {
+          this.put('pendingAttachment', { id: file.id, name: file.name })
+          this.remove('attachment', file.id)
+        }
+      }
+    }
+
+    for (const change of this.all('change')) {
+      if (tasks.has(change.task)) {
+        this.remove('change', change.id)
+      }
+    }
+
+    // Commit the deletion intent with the local rows. A crash between calls must
+    // not lose the link to the Codex data that still needs to be removed.
+    for (const session of this.all('session', id)) {
+      this.put('pendingDelete', { id: session.codexId })
+    }
+
+    for (const k of ['message', 'task', 'session'] as const) {
       for (const record of this.all(k, id)) {
         this.remove(k, record.id)
       }
     }
 
-    this.remove('summary', id)
     this.remove('thread', id)
 
     if (replace && !this.all('thread', thread.owner).length) {
@@ -400,7 +584,7 @@ class Store {
     }
   }
 
-  deleteProfile(id: string) {
+  deleteProfile(id: string, account: string) {
     if (id === 'main') {
       throw Error('The main bot cannot be removed.')
     }
@@ -413,19 +597,16 @@ class Store {
         this.deleteThread(thread.id, false)
       }
 
-      for (const memory of this.all('memory')) {
-        if (memory.target === id) {
-          this.remove('memory', memory.id)
-        }
-      }
+      const profile = this.get('profile', id)
 
+      this.clearMemories(account, profile.kind === 'bot' ? 'Bot' : 'Group', id)
       this.remove('profile', id)
     })
   }
 
   private recentThreads() {
     const query = this.db.prepare(
-      "SELECT stamp,substr(json_extract(body,'$.text'),1,200) AS preview,json_extract(body,'$.attachments[0].name') AS file,json_extract(body,'$.error') AS error FROM records WHERE kind='message' AND owner=? ORDER BY stamp DESC,rowid DESC LIMIT 1",
+      "SELECT stamp,substr(json_extract(body,'$.text'),1,200) AS preview,json_extract(body,'$.attachments[0].name') AS file,json_extract(body,'$.error') AS error FROM entries WHERE kind='message' AND owner=? ORDER BY stamp DESC,position DESC LIMIT 1",
     )
 
     return this.all('thread')
@@ -462,13 +643,11 @@ class Store {
       cacheRead: 0,
       cacheWrite: 0,
       total: null,
-      cost: null,
       models: [],
     }
 
     const models = new Map<string, UsageSummary['models'][number]>()
     const rows = this.db.prepare("SELECT body FROM records WHERE kind='usage' AND stamp>=? ORDER BY stamp")
-    let cost: number | null = 0
 
     for (const row of rows.iterate(Math.min(since, firstDay))) {
       const usage: Usage = JSON.parse(String(row.body))
@@ -492,16 +671,12 @@ class Store {
         continue
       }
 
-      // Connection names can change, and two connections can expose the same model ID.
-      const key = JSON.stringify([usage.connection, usage.model])
-
+      const key = usage.model
       const entry = models.get(key) ?? {
-        provider: usage.provider,
-        model: usage.model,
+        model: key,
         total: null,
       }
 
-      entry.provider = usage.provider
       models.set(key, entry)
       summary.calls++
 
@@ -516,11 +691,6 @@ class Store {
       summary.cacheWrite += usage.cacheWrite
       summary.total = (summary.total ?? 0) + usage.total
       entry.total = (entry.total ?? 0) + usage.total
-      cost = cost == null || usage.cost == null ? null : cost + usage.cost
-    }
-
-    if (summary.calls && summary.calls === summary.reported) {
-      summary.cost = cost
     }
 
     summary.models = [...models.values()].sort((a, b) => (b.total ?? -1) - (a.total ?? -1))
@@ -528,19 +698,24 @@ class Store {
     return summary
   }
 
-  snapshot(): Snapshot {
+  snapshot(account?: string): Omit<Snapshot, 'codex'> {
     return {
       profiles: this.all('profile').sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.rank - b.rank),
       threads: this.recentThreads(),
-      tasks: this.all('task').reverse(),
-      connections: this.all('connection'),
+      tasks: this.activeTasks(),
       servers: this.all('server'),
       skills: this.all('skill'),
-      memories: this.all('memory').reverse(),
+      memories: account
+        ? this.memories(account).map((memory) => ({
+            ...memory,
+            reference: memoryReference(account, memory.id),
+          }))
+        : [],
       prefs: this.prefs,
       workspace: this.workspace,
     }
   }
 }
 
-export { uid, scrub, Store }
+export { uid, scrub, memoryKey, memoryReference, Store }
+export type { Session }

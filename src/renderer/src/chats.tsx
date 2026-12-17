@@ -1,6 +1,6 @@
 import type { Task, Attachment as FileData, Profile, Message as ChatMessage } from '@shared/schema'
-import { activeTask, maxAttachmentBytes, maxAttachmentCount, modelKey } from '@shared/schema'
-import { groupMembers, routeMessage } from '@shared/routing'
+import { activeTask, maxAttachmentBytes, maxAttachmentCount } from '@shared/schema'
+import { groupMembers, routeMessage, skillToken } from '@shared/routing'
 import { tr } from '@shared/i18n'
 import { useCallback, useRef, useState, useEffect, useLayoutEffect, useMemo } from 'react'
 import type { KeyboardEvent, RefObject } from 'react'
@@ -8,7 +8,6 @@ import { cn } from 'cn'
 import { toast } from 'sonner'
 import {
   ArrowUp,
-  ListChecks,
   Folder,
   FolderOpen,
   Pencil,
@@ -16,7 +15,6 @@ import {
   Square,
   Trash2,
   X,
-  ArrowRight,
   History,
   Ellipsis,
   PanelLeft,
@@ -38,6 +36,7 @@ import { ProfileFace } from './face'
 import { Icon, Menu, Navigation, titleBar } from './controls'
 import { api, call, edit, patch, room, run, useApp, page, newChat, chatTitle, description } from './state'
 import { FileChip, MessageRow } from './chat-message'
+import { SignIn } from './account-settings'
 
 type Draft = {
   text: string
@@ -52,13 +51,8 @@ function EmptyChat() {
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 pb-3 text-center">
       <ProfileFace profile={owner} profiles={data.profiles} size={96} />
       <h1 className="max-w-full truncate text-[24px] font-semibold tracking-tight">{owner.name}</h1>
-      {data.connections.length === 0 ? (
-        <>
-          <p className="text-sm text-muted-foreground">{tr('Connect a model to start chatting.')}</p>
-          <Button className="mt-3 h-9 gap-2 rounded-full px-4 shadow-sm" onClick={() => page('Providers')}>
-            {tr('Connect model')} <ArrowRight data-icon="inline-end" />
-          </Button>
-        </>
+      {data.codex.status !== 'ready' ? (
+        <SignIn />
       ) : (
         <p className="line-clamp-3 max-w-md text-sm wrap-anywhere text-muted-foreground">
           {owner.kind === 'group'
@@ -217,11 +211,6 @@ function ChatHeader({ active }: { active?: Task }) {
               icon: Folder,
               action: pickFolder,
             },
-            {
-              label: tr('Tasks'),
-              icon: ListChecks,
-              action: () => page('Tasks'),
-            },
             'line',
             {
               label: tr('Delete chat'),
@@ -354,27 +343,28 @@ function Chat({ docked }: { docked: boolean }) {
     [saveDraft],
   )
 
-  const active = data.tasks.find(
-    (task) =>
-      task.thread === thread.id &&
-      task.id === task.root &&
-      task.status !== 'Queued' &&
-      activeTask(task.status),
+  const running = data.tasks.filter(
+    (task) => task.thread === thread.id && task.id === task.root && activeTask(task.status),
   )
+  const active = running[0]
 
   const group = owner.kind === 'group'
   const { people, recipients } = useGroupMentions(owner, data.profiles, text, input, quote)
   const members = people.map((member) => member.name)
   const manual = group && owner.mode === 'Manual' && recipients.length === 0
 
-  const keys = recipients.map((bot) => bot.model || data.prefs.model)
-  const unavailable = keys.some(
-    (key) =>
-      key &&
-      !data.connections.some((connection) =>
-        connection.models.some((model) => modelKey(connection.id, model) === key),
-      ),
-  )
+  const signedIn = data.codex.status === 'ready'
+  const catalogUnavailable = signedIn && !data.codex.models.length
+  const unavailable =
+    signedIn &&
+    recipients.find((bot) => {
+      const model = bot.model || data.prefs.model
+
+      return catalogUnavailable || (model && !data.codex.models.some((item) => item.id === model))
+    })
+
+  const botWithMissingModel =
+    !catalogUnavailable && unavailable && unavailable.model ? unavailable : undefined
 
   function change(v: string, cursor = v.length) {
     saveDraft({ text: v })
@@ -385,18 +375,12 @@ function Chat({ docked }: { docked: boolean }) {
 
   const shortcuts = [
     ...(group ? [...members, 'everyone'].map((x) => '@' + x) : []),
-    ...data.skills
-      .filter(
-        (skill) =>
-          skill.enabled &&
-          (group
-            ? people.some((member) => member.skills.includes(skill.id))
-            : owner.skills.includes(skill.id)),
-      )
-      .map((s) => '/' + s.name),
+    ...data.skills.filter((skill) => skill.enabled).map((skill) => '/' + skill.name),
   ]
 
-  const partial = text.slice(0, caret).match(/(?:^|\s)([@/][^@/\n]*)$/)?.[1]
+  const prefix = text.slice(0, caret)
+  const skill = skillToken(people, prefix)
+  const partial = skill?.end === caret ? '/' + skill.name : prefix.match(/(?:^|\s)(@[^@/\n]*)$/)?.[1]
 
   const matches =
     partial && !dismissed ? shortcuts.filter((x) => x.toLowerCase().startsWith(partial.toLowerCase())) : []
@@ -414,11 +398,11 @@ function Chat({ docked }: { docked: boolean }) {
       return
     }
 
-    const prefix = text.slice(0, caret - partial.length) + value + ' '
+    const completed = prefix.slice(0, -partial.length) + value + ' '
 
-    change(prefix + text.slice(caret), prefix.length)
+    change(completed + text.slice(caret), completed.length)
     input.current?.focus()
-    requestAnimationFrame(() => input.current?.setSelectionRange(prefix.length, prefix.length))
+    requestAnimationFrame(() => input.current?.setSelectionRange(completed.length, completed.length))
   }
 
   function add(item: FileData) {
@@ -457,7 +441,7 @@ function Chat({ docked }: { docked: boolean }) {
   }
 
   async function send() {
-    if (busy || empty) {
+    if (busy || empty || !signedIn) {
       return
     }
     if (draft.reply && !quote) {
@@ -470,14 +454,13 @@ function Chat({ docked }: { docked: boolean }) {
       return
     }
 
-    if (unavailable) {
-      toast.error(tr('Model unavailable. Choose another model before sending.'))
+    if (catalogUnavailable) {
+      page('Account & model')
 
       return
     }
-
-    if (keys.some((key) => !key)) {
-      page('Providers')
+    if (unavailable) {
+      toast.error(tr('Model unavailable. Choose another model before sending.'))
 
       return
     }
@@ -513,8 +496,11 @@ function Chat({ docked }: { docked: boolean }) {
   }
 
   const empty = !text.trim() && !files.length
-  const canStop = active && empty
-  const cannotSend = manual || unavailable || (!!draft.reply && !quote)
+  const cannotSend = !signedIn || manual || !!unavailable || (!!draft.reply && !quote)
+
+  function stop() {
+    run(Promise.all(running.map((task) => call('control', { id: task.id, op: 'stop' }))))
+  }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.nativeEvent.isComposing) {
@@ -626,9 +612,19 @@ function Chat({ docked }: { docked: boolean }) {
               ))}
             </div>
           )}
+          {!signedIn && !!messages.length && (
+            <div className="mb-2 flex flex-wrap items-center justify-center gap-2">
+              <SignIn />
+            </div>
+          )}
           {unavailable && (
-            <button className="mb-2 text-xs text-destructive" onClick={() => page('Providers')}>
-              {tr('Model unavailable. Select a replacement or reconnect in Providers.')}
+            <button
+              className="mb-2 text-left text-xs text-destructive hover:underline"
+              onClick={() => (botWithMissingModel ? edit(botWithMissingModel) : page('Account & model'))}
+            >
+              {botWithMissingModel
+                ? tr('Model unavailable. Change the model for {name}.', { name: botWithMissingModel.name })
+                : tr('Model unavailable. Check your account and default model.')}
             </button>
           )}
           {draft.reply && !quote && (
@@ -652,7 +648,7 @@ function Chat({ docked }: { docked: boolean }) {
               'grid h-auto cursor-text border-composer-border bg-surface px-2.5 focus-within:border-muted-foreground/75! focus-within:ring-0! dark:bg-surface',
               expanded
                 ? 'min-h-24 grid-cols-1 gap-1 rounded-[14px] py-2.5'
-                : 'min-h-12 grid-cols-[1.75rem_minmax(0,1fr)_1.75rem] gap-2 rounded-3xl py-2',
+                : 'min-h-12 grid-cols-[1.75rem_minmax(0,1fr)_auto] gap-2 rounded-3xl py-2',
             )}
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) {
@@ -711,17 +707,29 @@ function Chat({ docked }: { docked: boolean }) {
                 className="col-start-1 row-start-1 rounded-full bg-foreground/5 hover:bg-foreground/10 hover:text-foreground dark:bg-foreground/[0.06] dark:hover:bg-foreground/10 [&_svg]:stroke-2"
                 onClick={() => run(pickFiles())}
               />
-              <Button
-                aria-label={canStop ? tr('Stop') : tr('Send')}
-                disabled={busy || (empty ? !active : cannotSend)}
-                className="col-start-3 row-start-1 rounded-full bg-foreground text-background hover:bg-foreground/85 disabled:opacity-50 [&_svg]:stroke-2"
-                size="icon-sm"
-                onClick={() =>
-                  canStop ? run(call('control', { id: active.id, op: 'stop' })) : run(send())
-                }
-              >
-                {canStop ? <Square className="size-3.5" fill="currentColor" /> : <ArrowUp />}
-              </Button>
+              <div className="col-start-3 row-start-1 flex items-center gap-1">
+                {active && (
+                  <Button
+                    aria-label={tr('Stop')}
+                    className="rounded-full bg-foreground text-background hover:bg-foreground/85"
+                    size="icon-sm"
+                    onClick={stop}
+                  >
+                    <Square className="size-3.5" fill="currentColor" />
+                  </Button>
+                )}
+                {(!active || !empty) && (
+                  <Button
+                    aria-label={tr('Send')}
+                    disabled={busy || empty || cannotSend}
+                    className="rounded-full bg-foreground text-background hover:bg-foreground/85 disabled:opacity-50 [&_svg]:stroke-2"
+                    size="icon-sm"
+                    onClick={() => run(send())}
+                  >
+                    <ArrowUp />
+                  </Button>
+                )}
+              </div>
             </InputGroupAddon>
           </InputGroup>
         </div>

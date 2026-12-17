@@ -63,15 +63,6 @@ function UsageReport({ summary, error }: UsageReportProps) {
                 reported: summary.reported,
                 calls: summary.calls,
               })}
-          {summary.cost != null &&
-            ' · ' +
-              tr('Estimated cost') +
-              ' ' +
-              summary.cost.toLocaleString(locale, {
-                style: 'currency',
-                currency: 'USD',
-                maximumFractionDigits: 5,
-              })}
         </span>
       </div>
       {summary.total != null && (
@@ -94,16 +85,11 @@ function UsageReport({ summary, error }: UsageReportProps) {
       <UsageCalendar summary={summary} />
       <section className="flex flex-col gap-3">
         <h3 className="font-medium">{tr('By model')}</h3>
-        {summary.models.map((item, index) => (
-          <div className="flex items-center justify-between gap-4" key={index}>
-            <div className="min-w-0">
-              <p className="truncate" title={item.model}>
-                {item.model}
-              </p>
-              <p className="truncate text-xs text-muted-foreground" title={item.provider}>
-                {item.provider}
-              </p>
-            </div>
+        {summary.models.map((item) => (
+          <div className="flex items-center justify-between gap-4" key={item.model}>
+            <p className="truncate" title={item.model}>
+              {item.model}
+            </p>
             <span className="shrink-0 tabular-nums">{tokens(item.total)}</span>
           </div>
         ))}

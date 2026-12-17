@@ -67,7 +67,7 @@ Run the command for the target platform on its native host.
 | macOS release architecture with ad hoc signing | `pnpm run dist:mac --arm64 --config.mac.identity=-` | An Apple silicon disk image for testing |
 | Windows x64                                    | `pnpm run dist:win`                                 | An NSIS installer                       |
 
-The [packaging configuration](../electron-builder.yaml) defines the app ID, file names, resources, and
+The [packaging configuration](../electron-builder.ts) defines the app ID, file names, resources, and
 license files. Install the package and exercise the [release acceptance scenarios](PRD.md#release-acceptance)
 on the target desktop. Check launch, file access, the tray or menu bar, quitting, and uninstallation.
 

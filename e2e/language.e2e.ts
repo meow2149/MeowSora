@@ -49,11 +49,12 @@ test('follows the system, switches language live and keeps an explicit preferenc
 
   const settings = p.getByRole('main', { name: '设置' })
 
-  await settings.getByRole('button', { name: '模型服务' }).click()
-  await button('兼容 OpenAI 的 API').click()
-  await expect(select('认证方式')).toBeVisible()
-  await settings.getByRole('button', { name: '返回', exact: true }).click()
-  await expect(p.getByPlaceholder('搜索模型服务')).toBeVisible()
+  await settings.getByRole('button', { name: '账号与模型' }).click()
+  await expect(select('模型')).toBeVisible()
+  await expect(button('退出登录')).toBeVisible()
+  await button('扩展').click()
+  await expect(button('技能')).toBeVisible()
+  await expect(button('MCP')).toBeVisible()
   await p.keyboard.press('Escape')
   await button('新建').click()
   await p.getByRole('menuitem', { name: '新建助手' }).click()

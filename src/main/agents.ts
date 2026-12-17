@@ -1,15 +1,14 @@
 import { existsSync } from 'node:fs'
-import { selectedModel, activeTask } from '../shared/schema'
+import { groupMembers, routeMessage, skillToken } from '../shared/routing'
 import type { Event, Request } from '../shared/ipc'
-import type { Profile, Task } from '../shared/schema'
+import type { Message, Profile, Task } from '../shared/schema'
 import type { Store } from './store'
 import { uid } from './store'
-import type { Providers } from './providers'
 import type { Workspace } from './workspace'
-import type { Extensions } from './extensions'
-import { groupMembers, routeMessage } from '../shared/routing'
-import { maxDelegationDepth, AgentSessions, output, errorText, waitUntilResumed } from './agent-sessions'
-import type { Step, Work, Flow } from './agent-sessions'
+import type { CodexAccount } from './codex/account'
+import { AgentSessions, errorText, nextTime } from './agent-sessions'
+import type { Client } from './agent-sessions'
+import type { Step, Work, Flow } from './agent-context'
 
 type Assignment = {
   child: Task
@@ -19,79 +18,69 @@ type Assignment = {
 
 const maxDelegations = 16
 const maxParallelSteps = 8
-const resultLimit = 4000
 const handoffLimit = 8000
 
 class Agents {
   active = ''
   private flows = new Map<string, Flow>()
-  private drains = new Map<string, Promise<void>>()
+  private pending = new Set<Promise<void>>()
   private sessions: AgentSessions
 
   constructor(
     private db: Store,
-    providers: Providers,
-    ext: Extensions,
-    private files: Workspace,
+    client: Client,
+    private account: Pick<CodexAccount, 'require'>,
+    private files: Pick<Workspace, 'folder' | 'track'>,
     private emit: (event: Event) => void,
     private notify: (title: string, body: string) => void,
   ) {
-    this.sessions = new AgentSessions(db, providers, ext, files, emit, (work, steps) =>
-      this.delegate(work, steps),
-    )
+    this.sessions = new AgentSessions(db, client, files, emit, (work, steps) => this.delegate(work, steps))
   }
 
   private changed() {
     this.emit({ kind: 'change' })
   }
 
-  private status(task: Task, status: Task['status'], result?: string) {
+  private status(task: Task, status: Task['status']) {
     task.status = this.sessions.closing && status === 'Cancelled' ? 'Interrupted' : status
-    task.result = result
     this.db.put('task', task)
     this.changed()
   }
 
-  // Freeze each member's model when the request is queued, including potential delegates.
-  private modelBindings(members: Profile[]) {
-    const defaultModel = this.db.prefs.model
-
-    return Object.fromEntries(members.map((member) => [member.id, member.model || defaultModel]))
-  }
-
-  send(threadId: string, text: string, reply?: string, fileIds: string[] = []) {
+  async send(threadId: string, text: string, reply?: string, fileIds: string[] = []) {
+    const folder = this.files.folder(this.db.get('thread', threadId).owner)
+    const { id: account, models } = await this.account.require(folder)
     const thread = this.db.get('thread', threadId)
     const owner = this.db.get('profile', thread.owner)
     const quote = reply ? this.db.get('message', reply) : undefined
 
+    if (this.sessions.closing || folder !== this.files.folder(owner.id)) {
+      throw Error('Working folder changed. Send your request again.')
+    }
+    if (this.db.all('session', thread.id).some((session) => session.account !== account)) {
+      throw Error(
+        'This chat belongs to another account. Start a new chat or sign in to the original account.',
+      )
+    }
     if (quote && quote.thread !== thread.id) {
       throw Error('Reply must belong to this chat.')
     }
-
-    const members = groupMembers(owner, this.db.all('profile'))
-    const { recipients: bots, automatic } = routeMessage(owner, members, text, quote)
-
     if (!text.trim() && !fileIds.length) {
       throw Error('Enter a message.')
     }
-    if (!bots.length) {
+
+    const members = groupMembers(owner, this.db.all('profile'))
+    const { recipients } = routeMessage(owner, members, text, quote)
+
+    if (!recipients.length) {
       throw Error('Mention a member or reply to their message.')
     }
 
-    if (text.trim().startsWith('/')) {
-      const name = text.trim().split(/\s+/)[0].slice(1)
-      const skill = this.db.all('skill').find((s) => s.name === name)
+    const skillName = skillToken(members, text)?.name
 
-      if (
-        skill &&
-        (!skill.enabled || !bots.some((bot) => bot.skills.includes(skill.id))) &&
-        owner.mode !== 'Auto'
-      ) {
-        throw Error('Enable this skill and assign it to a responding bot in Bot settings.')
-      }
+    if (skillName && this.db.all('skill').some((s) => s.name === skillName && !s.enabled)) {
+      throw Error('Enable this skill in Extensions.')
     }
-
-    const folder = this.files.folder(owner.id)
 
     const attachments = fileIds.map((id) => {
       const item = this.db.find('attachment', id)
@@ -103,28 +92,27 @@ class Agents {
       return item
     })
 
-    const bindings = this.modelBindings(owner.kind === 'group' ? members : [owner])
-    const connections = this.db.all('connection')
+    // Freeze model choices for this request and every potential delegate.
+    const prefs = this.db.prefs
+    const defaultModel = prefs.model || (models.find((model) => model.isDefault) ?? models[0])?.id
+    const team = owner.kind === 'group' ? members : [owner]
+    const bindings = Object.fromEntries(team.map((bot) => [bot.id, bot.model || defaultModel]))
 
-    for (const bot of bots) {
-      selectedModel(connections, bindings[bot.id])
+    for (const bot of recipients) {
+      const model = models.find((entry) => entry.id === bindings[bot.id])
+
+      if (!model) {
+        throw Error('The selected model is unavailable. Choose another model.')
+      }
+      if (!model.vision && attachments.some((file) => file.mime.startsWith('image/'))) {
+        throw Error('This model cannot receive images. Choose a vision model.')
+      }
     }
 
     const root = uid()
-    const id = uid()
-    const time = Date.now()
-
-    this.db.put('thread', {
-      ...thread,
-      time,
-      title:
-        thread.title === 'New chat'
-          ? (text.trim() || attachments[0]?.name || 'Chat').slice(0, 60)
-          : thread.title,
-    })
-
-    this.sessions.save({
-      id,
+    const time = nextTime(this.db, thread.id)
+    const request: Message = {
+      id: uid(),
       thread: thread.id,
       name: 'You',
       bot: '',
@@ -133,168 +121,133 @@ class Agents {
       task: root,
       reply,
       attachments,
-    })
-
-    this.db.put('task', {
+    }
+    const task: Task = {
       id: root,
       thread: thread.id,
-      bot: bots[0].id,
+      bot: recipients[0].id,
       root,
       title: (text || 'Attachments').slice(0, 100),
       time,
-      status: 'Queued',
-      request: id,
-      recipients: bots.map((bot) => bot.id),
-      automatic,
+      status: 'Running',
+      request: request.id,
+      recipients: recipients.map((bot) => bot.id),
       bindings,
       started: false,
       folder,
+    }
+
+    this.db.batch(() => {
+      this.db.put('thread', {
+        ...thread,
+        time,
+        title:
+          thread.title === 'New chat'
+            ? (text.trim() || attachments[0]?.name || 'Chat').slice(0, 60)
+            : thread.title,
+      })
+      this.db.put('message', request)
+      this.db.put('task', task)
     })
 
+    const flow: Flow = {
+      root: task,
+      stop: new AbortController(),
+      seen: new Set(),
+      members,
+      broadcast: recipients.length > 1,
+      followUps: [],
+      account,
+      models,
+      thinking: prefs.thinking,
+    }
+
+    this.flows.set(root, flow)
+    this.emit({ kind: 'message', message: request })
     this.changed()
-    void this.drain(thread.id)
+
+    const pending = this.runTask({ task, owner, flow, bot: recipients[0] }, recipients).catch(
+      (error: unknown) => this.emit({ kind: 'alert', text: errorText(error) }),
+    )
+
+    this.pending.add(pending)
+    void pending.finally(() => this.pending.delete(pending))
 
     return root
   }
 
   control(id: string, op: Request<'control'>['data']['op']) {
     const task = this.db.get('task', id)
-    const flow = this.flows.get(task.root)
 
-    if (!activeTask(task.status)) {
-      return
-    }
-    if (op !== 'stop' && (task.id !== task.root || task.status === 'Queued')) {
-      throw Error('Only a running task can be paused or resumed.')
-    }
-
-    if (!flow) {
-      if (task.status === 'Queued' && op === 'stop') {
-        this.status(task, 'Cancelled')
-      }
-
-      return
-    }
-
-    if (id !== task.root && op === 'stop') {
-      this.sessions.stop(id)
-      this.status(task, 'Cancelled')
-
-      return
-    }
-
-    if (flow.stop.signal.aborted) {
-      return
-    }
     if (op === 'stop') {
-      flow.stop.abort()
+      this.flows.get(task.root)?.stop.abort()
     }
-
-    flow.paused = op === 'pause'
-
-    if (!flow.paused) {
-      for (const resume of flow.resume) {
-        resume()
-      }
-
-      flow.resume.clear()
-    }
-
-    const statuses = {
-      pause: 'Paused',
-      stop: 'Cancelled',
-      resume: 'Running',
-    } as const
-
-    this.status(this.db.get('task', task.root), statuses[op])
   }
 
   async shutdown() {
     this.sessions.closing = true
 
-    // A paused task checks for cancellation only after its wait resolves. Wake it before
-    // waiting for the queues to finish so shutdown cannot stall on a paused conversation.
     for (const flow of this.flows.values()) {
       flow.stop.abort()
-      flow.paused = false
-
-      for (const resume of flow.resume) {
-        resume()
-      }
     }
 
-    await Promise.all(this.drains.values())
+    await Promise.all(this.pending)
   }
 
-  private async drain(threadId: string) {
-    if (this.sessions.closing || this.drains.has(threadId)) {
-      return
-    }
-
-    // Register before starting work so shutdown can await even a paused queue.
-    const drained = Promise.withResolvers<void>()
-
-    this.drains.set(threadId, drained.promise)
+  private async runTask(work: Work, recipients: Profile[]) {
+    const { task, flow, owner } = work
 
     try {
-      while (!this.sessions.closing) {
-        const task = this.db.all('task', threadId).find((t) => t.id === t.root && t.status === 'Queued')
+      if (recipients.length === 1) {
+        await this.sessions.turn(work)
+      } else {
+        const request = this.db.get('message', task.request)
 
-        if (!task) {
-          break
-        }
-
-        await this.runTask(task)
+        await this.delegate(
+          work,
+          recipients.map((bot) => ({
+            bot: bot.name,
+            request: request.text,
+            check: '',
+            stage: 1,
+          })),
+          true,
+        )
       }
+
+      flow.stop.signal.throwIfAborted()
+
+      const failed = this.db
+        .all('task', task.thread)
+        .some((step) => step.root === task.id && step.id !== task.id && step.status === 'Failed')
+
+      this.status(task, failed ? 'Failed' : 'Completed')
     } catch (error) {
-      this.emit({ kind: 'alert', text: errorText(error) })
-    } finally {
-      this.drains.delete(threadId)
-      drained.resolve()
-    }
-  }
+      const reason = errorText(error)
+      const cancelled = flow.stop.signal.aborted
 
-  private async runTask(task: Task) {
-    const threadId = task.thread
-
-    const flow: Flow = {
-      stop: new AbortController(),
-      paused: false,
-      resume: new Set(),
-      seen: new Set(),
-      visits: 0,
-    }
-
-    this.flows.set(task.id, flow)
-    task.started = true
-    this.status(task, 'Running')
-
-    try {
-      await this.execute(task, flow)
-    } catch (e) {
-      const error = errorText(e)
-
-      this.status(task, flow.stop.signal.aborted ? 'Cancelled' : 'Failed', error)
+      this.status(task, cancelled ? 'Cancelled' : 'Failed')
 
       if (
-        !flow.stop.signal.aborted &&
-        !this.db.all('message', threadId).some((m) => m.bot && m.task === task.id && m.error)
+        !cancelled &&
+        !task.started &&
+        !this.db.all('message', task.thread).some((m) => m.bot && m.task === task.id)
       ) {
         this.sessions.save({
           id: uid(),
-          thread: threadId,
-          time: Date.now(),
-          name: this.db.find('profile', task.bot)?.name ?? 'Assistant',
+          thread: task.thread,
+          time: nextTime(this.db, task.thread),
+          name: work.bot.name,
           bot: task.bot,
           task: task.id,
           text: '',
-          error,
+          error: reason,
         })
       }
     } finally {
       this.flows.delete(task.id)
 
-      const thread = this.db.find('thread', threadId)
+      const thread = this.db.find('thread', task.thread)
 
       if (thread) {
         this.db.put('thread', {
@@ -304,7 +257,7 @@ class Agents {
         })
 
         if (!this.sessions.closing && this.db.prefs.notify) {
-          this.notify(this.db.get('profile', thread.owner).name, task.status)
+          this.notify(owner.name, task.status)
         }
       }
 
@@ -312,160 +265,58 @@ class Agents {
     }
   }
 
-  private async execute(task: Task, flow: Flow) {
-    const threadId = task.thread
-    const thread = this.db.get('thread', threadId)
-    const owner = this.db.get('profile', thread.owner)
-    const request = this.db.get('message', task.request)
-
-    if (task.folder !== this.files.folder(owner.id)) {
-      throw Error('Working folder changed. Send your request again.')
-    }
-
-    // The current request is added to the prompt separately. Keep queued requests and
-    // messages cancelled before execution out of the model's conversation history.
-    const excludedTaskIds = new Set(
-      this.db
-        .all('task', thread.id)
-        .filter(
-          (t) =>
-            t.status === 'Queued' ||
-            t.root === task.id ||
-            (['Cancelled', 'Interrupted'].includes(t.status) && !t.started),
-        )
-        .map((t) => t.id),
-    )
-
-    const history = this.db
-      .all('message', thread.id)
-      .filter((message) => !excludedTaskIds.has(message.task))
-
-    const db = this.db
-    const members = owner.kind === 'group' ? owner.members : [owner.id]
-
-    function assistant(key: string) {
-      if (!members.includes(key)) {
-        throw Error('Group membership changed. Send your request again.')
-      }
-
-      return db.get('profile', key)
-    }
-
-    const bots = task.recipients.map(assistant)
-
-    if (!bots.length) {
-      throw Error('No group member is available.')
-    }
-
-    if (task.automatic) {
-      bots[0] = await this.sessions.choose(task, owner, bots[0], request, flow)
-      task.bot = bots[0].id
-      this.db.put('task', task)
-    }
-
-    await waitUntilResumed(flow)
-
-    const run = {
-      owner,
-      task,
-      bot: bots[0],
-      history,
-      flow,
-      ancestry: [],
-    }
-
-    let result: string
-
-    if (bots.length > 1) {
-      result = (
-        await this.delegate(
-          run,
-          bots.map((bot) => ({
-            bot: bot.name,
-            request: request.text,
-            check: 'Respond to this message.',
-            stage: 1,
-          })),
-          true,
-        )
-      ).content[0].text
-    } else {
-      result = (await this.sessions.turn(run)).text
-    }
-
-    await waitUntilResumed(flow)
-
-    const children = this.db.all('task', thread.id).filter((t) => t.root === task.id && t.id !== task.id)
-    const failed = children.filter((t) => t.status === 'Failed' || t.status === 'Interrupted')
-    const cancelled = children.some((t) => t.status === 'Cancelled')
-
-    if (failed.length) {
-      this.status(task, 'Failed', failed.length + ' step(s) failed.')
-
-      return
-    }
-
-    this.status(task, cancelled ? 'Cancelled' : 'Completed', result.slice(-resultLimit))
-  }
-
   private async delegate(work: Work, steps: Step[], broadcast = false) {
-    const { flow, owner, task } = work
+    const { flow, task } = work
 
-    if (
-      !steps.length ||
-      (!broadcast && steps.length + flow.visits > maxDelegations) ||
-      work.ancestry.length >= maxDelegationDepth
-    ) {
+    flow.stop.signal.throwIfAborted()
+
+    if (!broadcast && flow.seen.size + steps.length > maxDelegations) {
       throw Error('Delegation limit reached. Report progress to the user.')
     }
 
-    const members = owner.members.map((id) => this.db.get('profile', id))
+    const signatures = new Set<string>()
 
     function createAssignment(step: Step): Assignment {
-      const target = members.find((member) => member.name.toLowerCase() === step.bot.toLowerCase())
+      const target = flow.members.find((member) => member.name.toLowerCase() === step.bot.toLowerCase())
 
       if (!target || (!broadcast && target.id === work.bot.id)) {
         throw Error('Choose a different group member by name.')
       }
 
-      const signature = target.id + step.request.trim().toLowerCase().replace(/\s+/g, ' ')
+      const signature = JSON.stringify([target.id, step.request.trim().toLowerCase().replace(/\s+/g, ' ')])
 
-      if (flow.seen.has(signature)) {
+      if (signatures.has(signature) || flow.seen.has(signature)) {
         throw Error('Duplicate assignment blocked.')
       }
 
-      flow.seen.add(signature)
-
-      if (!broadcast) {
-        flow.visits++
-      }
+      signatures.add(signature)
 
       const child: Task = {
         ...task,
         recipients: [target.id],
-        automatic: false,
         started: false,
         id: uid(),
         parent: task.id,
         from: broadcast ? 'You' : work.bot.name,
         bot: target.id,
         title: step.request,
-        check: step.check,
+        check: broadcast ? undefined : step.check,
         time: Date.now(),
         status: 'Queued',
       }
 
-      return {
-        child,
-        bot: target,
-        stage: step.stage,
-      }
+      return { child, bot: target, stage: step.stage }
     }
 
     const jobs = steps.map(createAssignment)
 
+    if (!broadcast) {
+      for (const signature of signatures) {
+        flow.seen.add(signature)
+      }
+    }
+
     for (const job of jobs) {
-      job.child.depends = jobs.filter((other) => other.stage < job.stage).map((other) => other.child.id)
       this.db.put('task', job.child)
     }
 
@@ -477,68 +328,44 @@ class Agents {
 
     for (const stage of stages) {
       const stageJobs = jobs.filter((job) => job.stage === stage)
-
-      // Every assignment in a stage sees the same prior results. A failure blocks later
-      // stages while independent assignments in the current stage can still finish.
       const prior = report.join('\n')
 
       for (let offset = 0; offset < stageJobs.length; offset += maxParallelSteps) {
         const batch = stageJobs.slice(offset, offset + maxParallelSteps)
 
-        await Promise.all(
-          batch.map(async (job) => {
-            const result = await this.runAssignment(work, job, prior, blocked)
-
-            report.push(result)
-          }),
+        report.push(
+          ...(await Promise.all(batch.map((job) => this.runAssignment(work, job, prior, blocked)))),
         )
       }
 
       blocked = stageJobs.some((job) => job.child.status !== 'Completed')
     }
 
-    return output(report.join('\n'))
+    return report.join('\n')
   }
 
   private async runAssignment(work: Work, { child, bot }: Assignment, prior: string, blocked: boolean) {
-    const cancelled = () =>
-      work.signal?.aborted ||
-      work.flow.stop.signal.aborted ||
-      this.db.get('task', child.id).status === 'Cancelled'
+    const signal = work.flow.stop.signal
 
-    if (cancelled() || blocked) {
-      this.status(child, 'Cancelled', 'Dependency incomplete or stopped.')
+    if (signal.aborted || blocked) {
+      this.status(child, 'Cancelled')
 
       return bot.name + ': Cancelled'
     }
 
     try {
-      await waitUntilResumed(work.flow)
-
-      if (cancelled()) {
-        throw Error('Assignment cancelled.')
-      }
-
-      child.started = true
       this.status(child, 'Running')
 
-      const message = await this.sessions.turn(
-        {
-          ...work,
-          bot,
-          task: child,
-          ancestry: [...work.ancestry, work.bot.id],
-        },
-        prior,
-      )
+      const message = await this.sessions.turn({ ...work, bot, task: child, prior })
 
-      this.status(child, 'Completed', message.text.slice(-resultLimit))
+      signal.throwIfAborted()
+      this.status(child, 'Completed')
 
       return bot.name + ': ' + message.text.slice(-handoffLimit)
     } catch (error) {
       const reason = errorText(error)
 
-      this.status(child, cancelled() ? 'Cancelled' : 'Failed', reason)
+      this.status(child, signal.aborted ? 'Cancelled' : 'Failed')
 
       return bot.name + ': ' + child.status + ' ' + reason
     }

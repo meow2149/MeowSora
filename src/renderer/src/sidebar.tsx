@@ -6,10 +6,8 @@ import {
   Archive,
   ArchiveRestore,
   Bot,
-  ChartNoAxesColumn,
   Copy,
   Ellipsis,
-  ListChecks,
   PanelLeft,
   Pin,
   PinOff,
@@ -21,7 +19,6 @@ import {
   Users,
   Blocks,
   Brain,
-  BookOpen,
   ChevronLeft,
   SquarePen,
 } from 'lucide-react'
@@ -110,11 +107,8 @@ const minChatWidth = 460
 
 const destinations = [
   ['Agents', Bot],
-  ['Tasks', ListChecks],
-  ['Skills', BookOpen],
-  ['MCP', Blocks],
+  ['Extensions', Blocks],
   ['Memory', Brain],
-  ['Usage', ChartNoAxesColumn],
   ['General', Settings],
 ] as const
 
@@ -124,10 +118,6 @@ function ToolRail() {
   const settingsShortcut = key + ','
   const destination = destinations.find(([id]) => id === current)
   const active = current ? (destination?.[0] ?? 'General') : 'Agents'
-
-  const running = useApp(
-    (s) => s.data?.tasks.filter((task) => task.root === task.id && activeTask(task.status)).length ?? 0,
-  )
 
   return (
     <nav
@@ -161,14 +151,6 @@ function ToolRail() {
               }
             >
               <Glyph className="size-5 stroke-[1.5]" />
-              {id === 'Tasks' && running > 0 && (
-                <span
-                  aria-hidden
-                  className="absolute -top-0.5 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground tabular-nums ring-2 ring-chrome"
-                >
-                  {running}
-                </span>
-              )}
             </TooltipTrigger>
             <TooltipContent side="right" className="flex items-center gap-2">
               {label}
@@ -196,7 +178,11 @@ function Sidebar({ width, resize }: { width: number; resize: (width: number) => 
   const [archived, setArchived] = useState(false)
 
   const list = data.profiles.filter((profile) => profile.archived === archived)
-  const paused = new Set(data.tasks.filter((task) => task.status === 'Paused').map((t) => t.id))
+  const active = new Map(
+    data.tasks
+      .filter((task) => task.id === task.root && activeTask(task.status))
+      .map((task) => [task.thread, task.status]),
+  )
 
   return (
     <motion.aside
@@ -270,21 +256,8 @@ function Sidebar({ width, resize }: { width: number; resize: (width: number) => 
               const thread = owner.id === p.id ? current : recentThread
               const stamp = recentThread?.latest?.time ?? recentThread?.time
 
-              const task = data.tasks
-                .filter(
-                  (task) =>
-                    activeTask(task.status) &&
-                    (task.bot === p.id ||
-                      (p.kind === 'group' &&
-                        data.threads.some((thread) => thread.id === task.thread && thread.owner === p.id))),
-                )
-                .sort(
-                  (a, b) =>
-                    Number(a.status === 'Queued') - Number(b.status === 'Queued') ||
-                    Number(a.root !== a.id) - Number(b.root !== b.id),
-                )[0]
-
-              const status = task && paused.has(task.root) ? 'Paused' : task?.status
+              const busyThread = data.threads.find((t) => t.owner === p.id && active.has(t.id))
+              const status = busyThread && active.get(busyThread.id)
               const unread = data.threads.some((thread) => thread.owner === p.id && thread.unread)
 
               return (

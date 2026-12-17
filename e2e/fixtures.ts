@@ -1,12 +1,27 @@
 import { test as base, expect, _electron as electron } from '@playwright/test'
 import type { ElectronApplication, Page } from '@playwright/test'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 type Session = { app: ElectronApplication; page: Page }
 
-type Desktop = Session & { data: string; restart: () => Promise<Session> }
+type Reply = {
+  text?: string
+  savedText?: string
+  wait?: string
+  error?: string
+  writeNote?: boolean
+}
+
+type Desktop = Session & {
+  data: string
+  restart: () => Promise<Session>
+  replies: (...replies: Reply[]) => void
+  release: (name: string) => void
+  turns: () => string[]
+}
 
 const test = base.extend<{ desktop: Desktop }>({
   desktop: async ({ locale }, use, info) => {
@@ -41,6 +56,15 @@ const test = base.extend<{ desktop: Desktop }>({
         ...(await launch()),
         data,
         restart: launch,
+        replies(...replies) {
+          writeFileSync(join(data, 'replies.json'), JSON.stringify(replies))
+        },
+        release(name) {
+          writeFileSync(join(data, name), '')
+        },
+        turns() {
+          return readFileSync(join(data, 'turns.jsonl'), 'utf8').trim().split('\n')
+        },
       })
       expect(errors).toEqual([])
     } finally {
