@@ -14,7 +14,7 @@ import { createInterface } from 'node:readline'
 const home = process.env.CODEX_HOME
 const data = process.env.MEOWSORA_DATA
 
-if (!data || home !== realpathSync(join(data, 'local', 'codex'))) {
+if (!data || home !== realpathSync.native(join(data, 'local', 'codex'))) {
   throw Error('The fixture requires the isolated test profile.')
 }
 

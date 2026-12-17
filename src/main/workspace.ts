@@ -449,7 +449,7 @@ class Workspace {
   }
 
   async track(cwd: string, task: string) {
-    const root = realpathSync(cwd)
+    const root = realpathSync.native(cwd)
     const report: ChangeReport = { changes: new Map() }
 
     // A turn can run shell commands outside the individual patch notifications. Keep its

@@ -54,7 +54,9 @@ function privateDirectory(root: string, name: string) {
     throw Error('MeowSora requires a private data folder.')
   }
 
-  return realpathSync(path)
+  // Windows can expose the same directory through an 8.3 alias or a namespaced
+  // path. Resolve both sides of the Codex handshake through the operating system.
+  return realpathSync.native(path)
 }
 
 function environment({ dir, engine, fixture }: Options) {
@@ -184,7 +186,7 @@ class CodexClient {
       })
       const info = z.object({ codexHome: z.string(), userAgent: z.string() }).parse(response)
 
-      if (relative(env.CODEX_HOME, realpathSync(info.codexHome))) {
+      if (relative(env.CODEX_HOME, realpathSync.native(info.codexHome))) {
         throw Error('Codex opened an unexpected data folder.')
       }
 

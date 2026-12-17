@@ -161,7 +161,7 @@ class AgentSessions {
 
         if (
           resumed.thread.id !== previous.codexId ||
-          relative(realpathSync(resumed.cwd), realpathSync(task.folder))
+          relative(realpathSync.native(resumed.cwd), realpathSync.native(task.folder))
         ) {
           throw Error('Codex resumed an unexpected chat or working folder.')
         }
@@ -185,7 +185,7 @@ class AgentSessions {
       }),
     )
 
-    if (relative(realpathSync(fresh.cwd), realpathSync(task.folder))) {
+    if (relative(realpathSync.native(fresh.cwd), realpathSync.native(task.folder))) {
       throw Error('Codex opened an unexpected working folder.')
     }
 
