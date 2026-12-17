@@ -47,7 +47,7 @@ it('installs and updates a local skill using Codex, preserves its switch and rol
 
   const skill = db.all('skill')[0]
 
-  expect(skill.path).toBe(join(realpathSync(base), 'skills', skill.id))
+  expect(skill.path).toBe(join(realpathSync.native(base), 'skills', skill.id))
   expect(await ext.skillText(skill.id)).toContain('Original instructions.')
   await expect(ext.install(source)).rejects.toThrow()
   expect(db.all('skill')).toHaveLength(1)

@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join, toNamespacedPath } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { CodexAccount } from '../src/main/codex/account'
 import { createClient, createStore } from './fixtures'
@@ -19,7 +19,8 @@ it('runs the bundled engine outside an inherited Codex profile and cancels offic
     vi.unstubAllEnvs()
   })
 
-  const client = createClient(base)
+  // Exercise Windows extended-length paths even when the runner has disabled 8.3 names.
+  const client = createClient(toNamespacedPath(base))
   const open = vi.fn()
   const account = new CodexAccount(client, open, () => {})
 
@@ -44,6 +45,17 @@ it('runs the bundled engine outside an inherited Codex profile and cancels offic
   expect(account.state.status).toBe('signedOut')
   expect(existsSync(join(home, 'auth.json'))).toBe(false)
   expect(readdirSync(other)).toEqual(['config.toml'])
+})
+
+it('rejects a Codex home redirected to a different profile before launching the engine', async () => {
+  const { base } = createStore()
+  const other = join(base, 'other-profile')
+
+  mkdirSync(other)
+  symlinkSync(other, join(base, 'codex'), 'junction')
+
+  await expect(createClient(base).request('account/read')).rejects.toThrow(/private data folder/)
+  expect(readdirSync(other)).toEqual([])
 })
 
 function fixture() {

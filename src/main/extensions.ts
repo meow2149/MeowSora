@@ -79,7 +79,7 @@ class Extensions {
     private client: Client,
     private open: (url: string) => void,
   ) {
-    this.root = join(realpathSync(db.dir), 'skills')
+    this.root = join(realpathSync.native(db.dir), 'skills')
     mkdirSync(this.root, { recursive: true })
     this.disconnect = client.onDisconnect(() => this.resetRuntime())
     this.unsubscribe = client.onNotification((method, params) => {
@@ -165,7 +165,7 @@ class Extensions {
   }
 
   private checkRoot() {
-    if (realpathSync(this.root) !== this.root) {
+    if (realpathSync.native(this.root) !== this.root) {
       throw Error('Invalid skill path.')
     }
   }
@@ -176,7 +176,7 @@ class Extensions {
     const dir = join(this.root, id)
     const path = join(dir, 'SKILL.md')
 
-    if (!z.uuid().safeParse(id).success || realpathSync(path) !== path) {
+    if (!z.uuid().safeParse(id).success || realpathSync.native(path) !== path) {
       throw Error('Invalid skill path.')
     }
 
