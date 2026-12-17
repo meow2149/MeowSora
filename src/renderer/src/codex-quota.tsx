@@ -2,7 +2,6 @@ import { snapshot, call, time, useApp } from './state'
 import { useEffect, useId, useState } from 'react'
 import { cn } from 'cn'
 import openai from '@lobehub/icons-static-svg/icons/openai.svg'
-import { isCodexSubscription } from '@shared/schema'
 import type { CodexWindow } from '@shared/schema'
 import { locale, tr } from '@shared/i18n'
 import { Button } from '@/components/ui/button'
@@ -40,7 +39,7 @@ function windowLabel(seconds?: number) {
   }).format(seconds / scale)
 }
 
-function QuotaRing({ id, name }: { id: string; name: string }) {
+function QuotaRing() {
   const tooltipId = useId()
 
   const [windows, setWindows] = useState<CodexWindow[]>([])
@@ -62,7 +61,7 @@ function QuotaRing({ id, name }: { id: string; name: string }) {
       pending = true
       setLoading(true)
 
-      const result = await call('codexQuota', id).catch(() => [])
+      const result = await call('codexQuota', null).catch(() => [])
 
       if (disposed) {
         return
@@ -100,7 +99,7 @@ function QuotaRing({ id, name }: { id: string; name: string }) {
       window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [id, revision])
+  }, [revision])
 
   if (!windows.length) {
     return null
@@ -112,7 +111,7 @@ function QuotaRing({ id, name }: { id: string; name: string }) {
     return tr('{percent}% left', { percent: Number(n.toFixed(1)) })
   }
 
-  const title = name ? 'Codex · ' + name : tr('Codex quota')
+  const title = tr('Codex quota')
 
   return (
     <Tooltip>
@@ -180,17 +179,9 @@ function QuotaRing({ id, name }: { id: string; name: string }) {
 }
 
 function CodexQuota() {
-  const { connections, prefs } = useApp(snapshot)
-  const signingIn = useApp((s) => s.login?.id)
+  const codex = useApp((s) => snapshot(s).codex)
 
-  const accounts = connections.filter(isCodexSubscription)
-  const account = accounts.find((c) => prefs.model.startsWith(c.id + ':')) ?? accounts[0]
-
-  if (!account || signingIn === account.id) {
-    return null
-  }
-
-  return <QuotaRing key={account.id} id={account.id} name={accounts.length > 1 ? account.name : ''} />
+  return codex.status === 'ready' ? <QuotaRing key={codex.accountEpoch} /> : null
 }
 
 export { CodexQuota }

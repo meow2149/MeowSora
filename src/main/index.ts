@@ -8,14 +8,14 @@ import {
   nativeImage,
   nativeTheme,
   Notification,
-  safeStorage,
   shell,
   Tray,
   utilityProcess,
 } from 'electron'
 import { join, delimiter } from 'node:path'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { readFileSync, existsSync, mkdirSync } from 'node:fs'
+import { codexBundle } from '../../scripts/codex-bundle'
 import { tr, setLanguage } from '../shared/i18n'
 import { validate } from '../shared/ipc'
 import type { Event, Request, WorkerRequest, WorkerReply, WorkerMessage } from '../shared/ipc'
@@ -114,27 +114,6 @@ function openInBrowser(target: string, failureMessage = 'Could not open the defa
   })
 }
 
-function dataKey() {
-  if (process.env.MEOWSORA_TEST === '1' && process.env.MEOWSORA_DATA && !app.isPackaged) {
-    return Buffer.alloc(32, 4).toString('base64')
-  }
-  if (!safeStorage.isEncryptionAvailable()) {
-    throw Error('MeowSora needs your system keychain. Unlock it and reopen the app.')
-  }
-
-  const path = join(base, 'vault.key')
-
-  if (existsSync(path)) {
-    return safeStorage.decryptString(readFileSync(path))
-  }
-
-  const key = randomBytes(32).toString('base64')
-
-  writeFileSync(path, safeStorage.encryptString(key), { mode: 0o600, flag: 'wx' })
-
-  return key
-}
-
 function applyPreferences(next: Prefs) {
   const old = prefs
 
@@ -169,7 +148,7 @@ function handleWorkerMessage(message: WorkerMessage) {
     if (message.ready) {
       workerState = 'ready'
 
-      // Replay requests in arrival order once the worker has opened the store and unlocked the vault.
+      // Replay requests in arrival order once the worker has opened the store.
       for (const request of queue.splice(0)) {
         worker.postMessage(request)
       }
@@ -191,28 +170,31 @@ function handleWorkerMessage(message: WorkerMessage) {
   }
 
   if ('open' in message) {
-    openInBrowser(message.open)
+    if (!testMode) {
+      openInBrowser(message.open)
+    }
 
     return
   }
 
-  const { event } = message
-
-  if (event.kind === 'login' && event.value.url && !event.value.ask) {
-    openInBrowser(event.value.url, 'Could not open the default browser. Use Open browser to retry.')
-  }
-
-  send(event)
+  send(message.event)
 }
 
-function start(key: string) {
-  worker = utilityProcess.fork(join(import.meta.dirname, 'worker.js'), [base], {
-    serviceName: 'MeowSora Agents',
-    env: {
-      ...workerEnv,
-      PI_CODING_AGENT_DIR: join(base, 'Pi'),
+const testMode = !app.isPackaged && process.env.MEOWSORA_TEST === '1' && !!process.env.MEOWSORA_DATA
+
+function start() {
+  const codex = app.isPackaged ? join(process.resourcesPath, 'codex') : codexBundle()
+  const engine = join(codex, 'bin', mac ? 'codex' : 'codex.exe')
+  const fixture = testMode ? join(app.getAppPath(), 'e2e', 'codex-fixture.mjs') : ''
+
+  worker = utilityProcess.fork(
+    join(import.meta.dirname, 'worker.js'),
+    [join(base, 'local'), engine, app.getVersion(), fixture],
+    {
+      serviceName: 'MeowSora Agents',
+      env: workerEnv,
     },
-  })
+  )
 
   worker.on('message', handleWorkerMessage)
 
@@ -234,8 +216,6 @@ function start(key: string) {
       console.error('Agent process exited', code)
     }
   })
-
-  worker.postMessage({ init: key })
 }
 
 async function request(req: Request) {
@@ -493,7 +473,6 @@ async function launch() {
   setLanguage('system', systemLanguage)
   mkdirSync(base, { recursive: true })
 
-  const key = dataKey()
   const icon = join(icons, mac ? 'trayTemplate.png' : 'windows.ico')
 
   // Packaged macOS apps use the icon catalog in Contents/Resources.
@@ -591,7 +570,7 @@ async function launch() {
   tray.setToolTip('MeowSora')
   tray.on('click', show)
   installMenu()
-  start(key)
+  start()
 
   if (dev) {
     await win.loadURL(dev)

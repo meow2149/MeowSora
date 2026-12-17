@@ -4,15 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Archive,
-  BookOpen,
-  Blocks,
-  Brain,
   ChartNoAxesColumn,
   Search,
   Info,
   Keyboard,
-  ListChecks,
-  Plug,
+  CircleUserRound,
   Settings2,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -25,21 +21,16 @@ import { Switch } from '@/components/ui/switch'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Kbd } from '@/components/ui/kbd'
 import { Async, Modal, Select, titleBar } from './controls'
-import { Connections } from './connections'
+import { Account } from './account-settings'
 import type { Page } from './state'
 import logo from '../../../resources/branding/logo.svg'
-import { Tasks } from './tasks'
-import { Skills, Servers } from './extension-settings'
+import { Extensions } from './extension-settings'
 import { Memories } from './memory-settings'
 import { Meter } from './usage-settings'
 
 const tabs = [
   ['General', Settings2],
-  ['Providers', Plug],
-  ['Tasks', ListChecks],
-  ['Skills', BookOpen],
-  ['MCP', Blocks],
-  ['Memory', Brain],
+  ['Account & model', CircleUserRound],
   ['Usage', ChartNoAxesColumn],
   ['Shortcuts', Keyboard],
   ['Data', Archive],
@@ -136,7 +127,7 @@ function General() {
       </PreferenceRow>
       {(
         [
-          ['notify', 'Task notifications'],
+          ['notify', 'Reply notifications'],
           ['background', 'Keep running when the window closes'],
           ['launch', 'Open at login'],
           ['updates', 'Check for updates automatically'],
@@ -147,14 +138,6 @@ function General() {
           <Switch checked={prefs[k]} onCheckedChange={(v) => update({ [k]: v })} />
         </label>
       ))}
-      <div className="flex flex-col gap-1">
-        <h3 className="font-semibold">{tr('Full access')}</h3>
-        <p className="text-sm leading-6 text-muted-foreground">
-          {tr(
-            'Bots can read and change files, run commands and use connected services without approval. Working folders set the starting directory. Use only models and tools you trust.',
-          )}
-        </p>
-      </div>
     </>
   )
 }
@@ -166,7 +149,7 @@ function DataTransfer() {
     <>
       <p className="leading-6 text-muted-foreground">
         {tr(
-          'Transfer contacts, chat text and memories as JSON. This file excludes attachments, task and tool history, usage, provider credentials, connections, Skills and MCP servers.',
+          'Transfer contacts, chat text and the current ChatGPT workspace’s memories as JSON. Attachments, tool history, usage, sign-in details and extensions stay on this device.',
         )}
       </p>
       <Async
@@ -237,6 +220,8 @@ function Shortcuts() {
 }
 
 function About() {
+  const version = useApp((s) => snapshot(s).codex.version)
+
   return (
     <div className="flex flex-col items-center gap-3 pt-16">
       <img className="size-20" src={logo} alt="" />
@@ -244,6 +229,9 @@ function About() {
       <span className="text-sm text-muted-foreground">
         {tr('Version')} {api.version}
       </span>
+      {version && (
+        <span className="text-sm text-muted-foreground">{tr('Codex engine {version}', { version })}</span>
+      )}
       <AppUpdate />
     </div>
   )
@@ -251,10 +239,8 @@ function About() {
 
 const sectionsByPage = {
   General,
-  Providers: Connections,
-  Tasks,
-  MCP: Servers,
-  Skills,
+  'Account & model': Account,
+  Extensions,
   Memory: Memories,
   Usage: Meter,
   Data: DataTransfer,
@@ -273,7 +259,26 @@ function Preferences({ tab, width }: { tab: Page; width: number }) {
 
   useEffect(() => {
     heading.current?.focus({ preventScroll: true })
-  }, [])
+  }, [tab])
+
+  if (tab === 'Memory' || tab === 'Extensions') {
+    return (
+      <main aria-labelledby="page-heading" className="flex min-w-0 flex-1 flex-col">
+        <div aria-hidden className={titleBar} />
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto rounded-[14px] bg-workspace px-[max(1.5rem,calc((100%_-_912px)/2))] pt-5 pb-6 text-sm [--face-edge:var(--workspace)]">
+          <h1
+            id="page-heading"
+            ref={heading}
+            tabIndex={-1}
+            className="text-xl font-semibold tracking-tight outline-none"
+          >
+            {tr(tab)}
+          </h1>
+          <Section />
+        </div>
+      </main>
+    )
+  }
 
   return (
     <main

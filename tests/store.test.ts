@@ -1,4 +1,3 @@
-import { Workspace } from '../src/main/workspace'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { it, expect, onTestFinished } from 'vitest'
@@ -12,8 +11,6 @@ it('summarizes metering across chats without sending per-message data to the UI'
   const usage = {
     id: 'first',
     time: 1,
-    provider: 'Local',
-    connection: 'primary',
     model: 'demo',
     thread: 'private',
     bot: 'main',
@@ -25,7 +22,6 @@ it('summarizes metering across chats without sending per-message data to the UI'
     cacheRead: 1,
     cacheWrite: 2,
     total: 15,
-    cost: 0.01,
   }
 
   expect(db.usage(0).total).toBeNull()
@@ -36,21 +32,18 @@ it('summarizes metering across chats without sending per-message data to the UI'
     id: 'second',
     thread: 'team',
     time: 2,
-    provider: 'Renamed',
   })
 
   expect(db.usage(0)).toMatchObject({
     calls: 2,
     reported: 2,
     total: 30,
-    cost: 0.02,
     input: 16,
     output: 8,
     cacheRead: 2,
     cacheWrite: 4,
     models: [
       {
-        provider: 'Renamed',
         model: 'demo',
         total: 30,
       },
@@ -63,7 +56,6 @@ it('summarizes metering across chats without sending per-message data to the UI'
     time: 3,
     model: 'other',
     total: null,
-    cost: null,
   })
 
   expect(db.usage(2)).toMatchObject({
@@ -71,14 +63,12 @@ it('summarizes metering across chats without sending per-message data to the UI'
     reported: 1,
     total: 15,
     input: 8,
-    cost: null,
   })
 
   expect(db.usage(3)).toMatchObject({
     calls: 1,
     reported: 0,
     total: null,
-    cost: null,
   })
 
   expect(db.snapshot()).not.toHaveProperty('usage')
@@ -148,7 +138,7 @@ it('keeps a bot’s private memories out of its group chats', () => {
 
   db.saveProfile(g)
 
-  db.remember({
+  db.remember('owner', {
     id: uid(),
     scope: 'Bot',
     target: 'main',
@@ -157,17 +147,8 @@ it('keeps a bot’s private memories out of its group chats', () => {
     source: '',
   })
 
-  expect(db.recall(g, 'Private')).toBe('')
-  expect(db.recall(sora, 'Private')).toContain('Private detail')
-})
-
-it('keeps credentials encrypted and out of snapshots', () => {
-  const { db, vault } = createStore()
-
-  vault.set('provider', { key: 'secret-credential' })
-  expect(db.get('secret', 'provider')).not.toContain('secret-credential')
-  expect(vault.get('provider')).toEqual({ key: 'secret-credential' })
-  expect(JSON.stringify(db.snapshot())).not.toContain('secret-credential')
+  expect(db.formatMemories(db.relevant('owner', g, 'Private'))).toBe('')
+  expect(db.formatMemories(db.relevant('owner', sora, 'Private'))).toContain('Private detail')
 })
 
 it('deduplicates project memories and only recalls them in the linked folder', () => {
@@ -182,14 +163,14 @@ it('deduplicates project memories and only recalls them in the linked folder', (
     time: 1,
   }
 
-  db.remember(m)
-  db.remember({ ...m, id: uid() })
+  db.remember('owner', m)
+  db.remember('owner', { ...m, id: uid() })
 
   const bot = db.get('profile', 'main')
 
-  expect(db.recall(bot, 'run')).toBe('')
-  expect(db.recall({ ...bot, folder: base }, 'run')).toContain(m.text)
-  expect(db.all('memory')).toHaveLength(1)
+  expect(db.formatMemories(db.relevant('owner', bot, 'run'))).toBe('')
+  expect(db.formatMemories(db.relevant('owner', { ...bot, folder: base }, 'run'))).toContain(m.text)
+  expect(db.memories('owner')).toHaveLength(1)
 })
 
 it('marks running tasks and tool traces as interrupted after a restart', () => {
@@ -199,7 +180,6 @@ it('marks running tasks and tool traces as interrupted after a restart', () => {
   db.put('task', {
     id: 'job',
     started: true,
-    automatic: false,
     bindings: { main: 'local:local' },
     recipients: ['main'],
     thread,
@@ -253,16 +233,16 @@ it('filters off-topic facts, respects pinned preferences and scopes', () => {
     source: 'Manual',
   }
 
-  db.remember(fact)
+  db.remember('owner', fact)
 
-  db.remember({
+  db.remember('owner', {
     ...fact,
     id: uid(),
     text: 'Prefer English',
     always: true,
   })
 
-  db.remember({
+  db.remember('owner', {
     ...fact,
     id: uid(),
     text: 'Other team',
@@ -270,40 +250,55 @@ it('filters off-topic facts, respects pinned preferences and scopes', () => {
     always: true,
   })
 
-  const prompt = db.recall(p, 'Review the button label')
+  const prompt = db.formatMemories(db.relevant('owner', p, 'Review the button label'))
 
   expect(prompt).toContain('Prefer English')
   expect(prompt).not.toContain('Maple')
   expect(prompt).not.toContain('Other team')
-  expect(db.recall(p, 'What is the budget?')).toContain('Maple')
+  expect(db.formatMemories(db.relevant('owner', p, 'What is the budget?'))).toContain('Maple')
 })
 
-it('rejects stale writes and restores only the last version saved by the task', async () => {
-  const { db } = createStore()
-  const workspace = new Workspace(db)
-  const path = join(db.workspace, 'test.txt')
-  let change = ''
+it('opens a fresh workspace without changing other databases in the same directory', () => {
+  const { base } = createStore()
+  const previous = join(base, 'workspace.sqlite')
+  writeFileSync(previous, 'untouched')
+  const db = new Store(base)
 
-  const files = workspace.trackEdits(db.workspace, 'task', (id) => {
-    change = id
-  })
-
-  writeFileSync(path, 'start')
-  await files.read(path)
-  writeFileSync(path, 'outside')
-  await expect(files.write(path, 'changed')).rejects.toThrow(/Read the current/)
-  await expect(files.readForEdit(path)).rejects.toThrow(/File changed/)
-  expect(readFileSync(path, 'utf8')).toBe('outside')
-
-  await files.read(path)
-  await files.write(path, 'changed')
-  expect(readFileSync(path, 'utf8')).toBe('changed')
-
-  writeFileSync(path, 'external edit')
-  expect(() => workspace.restore(change)).toThrow(/File has changed/)
-  expect(readFileSync(path, 'utf8')).toBe('external edit')
-
-  writeFileSync(path, 'changed')
-  workspace.restore(change)
-  expect(readFileSync(path, 'utf8')).toBe('outside')
+  try {
+    expect(db.all('profile').map((p) => p.name)).toEqual(['Sora'])
+    expect(readFileSync(previous, 'utf8')).toBe('untouched')
+  } finally {
+    db.db.close()
+  }
 })
+
+it.each(['Bot', 'Group', 'Project', 'Global'] as const)(
+  'isolates %s memories across workspaces even when IDs or contents match',
+  (scope) => {
+    const { db, base } = createStore()
+    const profile = { ...newProfile(scope === 'Group' ? 'group' : 'bot'), folder: base }
+    const target = scope === 'Global' ? '' : scope === 'Project' ? base : profile.id
+    const memory = { id: uid(), scope, target, text: 'Personal preference', time: 0, source: 'Manual' }
+    const saved = db.remember('personal', memory)
+
+    expect(db.snapshot().memories).toEqual([])
+    expect(() => db.remember('', memory)).toThrow(/Sign in/)
+    expect(db.snapshot('team').memories).toEqual([])
+    expect(db.relevant('team', profile, 'preference')).toEqual([])
+    const teamId = uid()
+
+    expect(db.remember('team', { ...memory, id: teamId }).id).toBe(teamId)
+    db.forget('team', teamId)
+    db.remember('team', { ...memory, text: 'Team preference' })
+    expect(db.findMemory('personal', memory.id)).toEqual(saved)
+    db.forget('team', memory.id)
+    expect(db.findMemory('personal', memory.id)).toEqual(saved)
+    db.remember('team', memory)
+    db.clearMemories('team', scope, target)
+    const reopened = new Store(base)
+
+    onTestFinished(() => reopened.db.close())
+    expect(reopened.memories('team')).toEqual([])
+    expect(reopened.relevant('personal', profile, 'preference')).toEqual([saved])
+  },
+)

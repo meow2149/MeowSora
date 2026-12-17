@@ -19,18 +19,14 @@ type Props = {
 }
 
 const expressions: Partial<Record<string, ExpressionId>> = {
-  read: 'attentive',
   edit: 'proud',
-  write: 'proud',
-  bash: 'excited',
-  powershell: 'excited',
+  shell: 'excited',
+  web_search: 'curious',
+  create_bot: 'proud',
+  remember: 'attentive',
   delegate: 'curious',
   Failed: 'sad',
   Completed: 'happy',
-  Waiting: 'curious',
-  grep: 'curious',
-  find: 'curious',
-  review: 'attentive',
   Writing: 'attentive',
   Connecting: 'attentive',
   Thinking: 'attentive',
@@ -79,8 +75,6 @@ function plushState(mood: string): PlushState {
   switch (mood) {
     case 'Failed':
       return 'failed'
-    case 'Waiting':
-      return 'notify'
     case 'Asleep':
       return 'asleep'
     default:

@@ -21,7 +21,7 @@ function setLanguage(preference: Language, system: string) {
 
 function tr(message: string, values?: Record<string, number | string>): string {
   if (locale === 'zh-CN' && !values) {
-    const http = /^(Model discovery failed|Cannot download skill) \(HTTP (\d+)\)\.$/.exec(message)
+    const http = /^(Cannot download skill) \(HTTP (\d+)\)\.$/.exec(message)
 
     if (http) {
       return tr(http[1] + ' (HTTP {status}).', { status: http[2] })

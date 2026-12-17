@@ -286,12 +286,11 @@ const MessageRow = memo(function MessageRow({
   const bot = data.profiles.find((profile) => profile.id === message.bot)
   const group = room().owner.kind === 'group'
 
-  const task = data.tasks.find((candidate) => candidate.id === message.task)
-  const paused = task && data.tasks.some((t) => t.id === task.root && t.status === 'Paused')
-  const status = paused && message.status ? 'Paused' : message.status
+  const status = message.status
+
   // The model can still recover from an intermediate error while a turn is active.
-  const error = message.status ? undefined : message.error
-  const cancelled = user && task && ['Cancelled', 'Interrupted'].includes(task.status) && !task.started
+  const error = status ? undefined : message.error
+  const stopped = error === 'Stopped' || error === 'Interrupted'
 
   const quoted = useApp((s) =>
     message.reply ? s.messages.find((candidate) => candidate.id === message.reply) : undefined,
@@ -305,8 +304,8 @@ const MessageRow = memo(function MessageRow({
             variant="message"
             value={bot.avatar}
             size={36}
-            mood={error ? 'Failed' : status}
-            working={!!status && status !== 'Paused'}
+            mood={error && !stopped ? 'Failed' : status}
+            working={!!status}
           />
         </MessageAvatar>
       )}
@@ -330,30 +329,21 @@ const MessageRow = memo(function MessageRow({
         {!user && (
           <ActivityTrace
             steps={message.trace}
-            folder={task?.folder}
+            folder={message.folder}
             status={status}
             showChange={(id) => run(call('change', id), setChange)}
           />
         )}
         {message.text && <Content text={message.text} people={people} user={user} />}
-        {cancelled && (
-          <span className="px-3 text-xs leading-5 text-muted-foreground">
-            {tr('{status} before sending', { status: tr(task.status) })}
-          </span>
-        )}
-        {user && task?.status === 'Queued' && (
-          <span className="flex items-center gap-1 px-2 text-xs leading-5 text-muted-foreground">
-            {tr('Queued')}
-            <Icon
-              label={tr('Cancel queued message')}
-              icon={X}
-              className="size-5"
-              onClick={() => run(call('control', { id: task.id, op: 'stop' }))}
-            />
-          </span>
-        )}
         {error && (
-          <p className="text-[13px] leading-5 wrap-anywhere text-destructive select-text">{tr(error)}</p>
+          <p
+            className={cn(
+              'text-[13px] leading-5 wrap-anywhere select-text',
+              stopped ? 'text-muted-foreground' : 'text-destructive',
+            )}
+          >
+            {tr(error)}
+          </p>
         )}
         {!message.status && (
           <MessageFooter
@@ -386,17 +376,25 @@ const MessageRow = memo(function MessageRow({
           <Modal title={tr('File changes')} close={() => setChange(undefined)} className="sm:max-w-2xl">
             <p className="text-xs break-all">{change.path}</p>
             <Code lang="diff" value={change.diff} />
-            <Async
-              variant="outline"
-              disabled={change.restored}
-              onClick={async () => {
-                await call('restore', change.id)
-                setChange(undefined)
-                toast.success(tr('Restored'))
-              }}
-            >
-              {change.restored ? tr('Restored') : tr('Restore previous version')}
-            </Async>
+            {change.verified ? (
+              <Async
+                variant="outline"
+                disabled={change.restored}
+                onClick={async () => {
+                  await call('restore', change.id)
+                  setChange(undefined)
+                  toast.success(tr('Restored'))
+                }}
+              >
+                {change.restored ? tr('Restored') : tr('Restore previous version')}
+              </Async>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {change.restored
+                  ? tr('Restored')
+                  : tr('Only verified Codex edits can be restored. Review other changes in your project.')}
+              </p>
+            )}
           </Modal>
         )}
       </MessageContent>

@@ -1,7 +1,8 @@
-import { open, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { open } from 'node:fs/promises'
 import { Store } from './store'
-import { Vault, Providers } from './providers'
+import { CodexClient } from './codex/client'
+import { CodexAccount } from './codex/account'
+import { History } from './codex/history'
 import { Extensions } from './extensions'
 import { Workspace } from './workspace'
 import { createChatTransfer } from './chat-transfer'
@@ -25,32 +26,69 @@ function emit(event: Event) {
 
 const db = new Store(process.argv[2])
 const files = new Workspace(db)
-const { transfer, applyImport } = createChatTransfer(db)
 
-let providers: Providers
-let ext: Extensions
-let agents: Agents
+const client = new CodexClient({
+  dir: db.dir,
+  engine: process.argv[3],
+  version: process.argv[4],
+  fixture: process.argv[5],
+})
+const account = new CodexAccount(client, openBrowser, refresh)
+const { transfer, applyImport } = createChatTransfer(db, () => account.identity)
+const history = new History(db, client)
+const ext = new Extensions(db, client, openBrowser)
+const agents = new Agents(db, client, account, files, emit, (title, body) =>
+  post({ notification: { title, body } }),
+)
+
+let closing = false
+let connecting = false
+
+function openBrowser(url: string) {
+  post({ open: url })
+}
+
+function alert(error: unknown) {
+  emit({ kind: 'alert', text: errorText(error) })
+}
+
+async function connect() {
+  if (connecting || closing) {
+    return
+  }
+
+  connecting = true
+  try {
+    await account.refresh()
+    if (account.state.status !== 'error' && !closing) {
+      await Promise.all([ext.refresh(), history.flushDeletes()])
+      refresh()
+    }
+  } finally {
+    connecting = false
+  }
+}
 
 function refresh() {
   return emit({ kind: 'change' })
 }
 
 const handlers: Handlers = {
-  snapshot: () => db.snapshot(),
+  snapshot: () => ({ ...db.snapshot(account.identity), codex: account.state }),
 
   usage: (since) => db.usage(since),
 
-  codexQuota: (id) => providers.codexQuota(id),
+  codexQuota: () => account.quota(),
 
   active: (id) => {
     agents.active = id
   },
 
-  thread: (id) => db.all('message', id),
+  thread: (id) => history.messages(id),
 
   sourceThread: (id) => db.get('message', id).thread,
 
-  skillText: (id) => readFile(join(db.get('skill', id).path, 'SKILL.md'), 'utf8'),
+  skillText: (id) => ext.skillText(id),
 
   search: (text) => db.search(text),
 
@@ -66,24 +104,12 @@ const handlers: Handlers = {
 
   serverConfig: (id) => ext.serverConfig(id),
 
-  assign: ({ kind, id, bots }) => {
-    db.get(kind === 'skills' ? 'skill' : 'server', id)
-
-    db.batch(() => {
-      for (const p of db.all('profile').filter((p) => p.kind === 'bot')) {
-        if (bots.includes(p.id) !== p[kind].includes(id)) {
-          db.put('profile', {
-            ...p,
-            [kind]: bots.includes(p.id) ? [...p[kind], id] : p[kind].filter((k) => k !== id),
-          })
-        }
-      }
-    })
-  },
-
   confirmImport: (id) => applyImport(id),
 
-  remove: (id) => db.deleteProfile(id),
+  remove: async (id) => {
+    db.deleteProfile(id, account.identity)
+    await history.flushDeletes()
+  },
 
   reorder: (ids) =>
     db.batch(() => ids.forEach((id, rank) => db.put('profile', { ...db.get('profile', id), rank }))),
@@ -94,7 +120,10 @@ const handlers: Handlers = {
     db.put('thread', { ...db.get('thread', id), title })
   },
 
-  deleteThread: (id) => db.batch(() => db.deleteThread(id)),
+  deleteThread: async (id) => {
+    db.batch(() => db.deleteThread(id))
+    await history.flushDeletes()
+  },
 
   send: (input) => agents.send(input.thread, input.text, input.reply, input.files),
 
@@ -105,42 +134,34 @@ const handlers: Handlers = {
     post({ prefs: preferences })
   },
 
-  catalog: () => providers.catalog(),
+  login: () => account.login(),
 
-  models: ({ value, key }) => providers.models(value, key),
+  cancelLogin: () => account.cancelLogin(),
 
-  connect: ({ value, key }) => providers.connect(value, key),
+  logout: () => {
+    if (db.activeTasks().length) {
+      throw Error('Stop active replies before signing out.')
+    }
 
-  test: ({ value, key }) => providers.test(value, key),
-
-  disconnect: (id) => providers.remove(id),
-
-  login: (input) => providers.login(input.id, input.provider),
-
-  answer: (input) => providers.answer(input.id, input.value),
-
-  saveMemory: (m) => {
-    db.remember(m)
+    return account.logout()
   },
 
-  forget: (id) => db.remove('memory', id),
+  refreshCodex: () => connect(),
 
-  clearMemory: (input) =>
-    db.batch(() => {
-      for (const memory of db.all('memory')) {
-        if (memory.scope === input.scope && memory.target === input.target) {
-          db.remove('memory', memory.id)
-        }
-      }
-    }),
+  refreshExtensions: () => ext.refresh(),
+
+  saveMemory: ({ accountEpoch, memory }) => {
+    db.remember(account.memoryOwner(accountEpoch), memory)
+  },
+
+  forget: ({ accountEpoch, id }) => db.forget(account.memoryOwner(accountEpoch), id),
+
+  clearMemory: ({ accountEpoch, scope, target }) =>
+    db.clearMemories(account.memoryOwner(accountEpoch), scope, target),
 
   skill: (input) => ext.install(input.source, input.id),
 
-  toggleSkill: (id) => {
-    const skill = db.get('skill', id)
-
-    db.put('skill', { ...skill, enabled: !skill.enabled })
-  },
+  toggleSkill: (id) => ext.toggleSkill(id),
 
   deleteSkill: (id) => ext.removeSkill(id),
 
@@ -148,26 +169,11 @@ const handlers: Handlers = {
 
   testServer: (id) => ext.test(id),
 
-  toggleServer: async (id) => {
-    const server = db.get('server', id)
+  toggleServer: (id) => ext.toggleServer(id),
 
-    if (server.enabled) {
-      await ext.stop(id)
-    }
+  loginServer: (id) => ext.loginServer(id),
 
-    db.put('server', {
-      ...server,
-      status: 'Disconnected',
-      enabled: !server.enabled,
-    })
-  },
-
-  deleteServer: async (id) => {
-    await ext.stop(id)
-    db.remove('server', id)
-    db.remove('secret', 'server:' + id)
-    db.remove('secret', 'oauth:' + id)
-  },
+  deleteServer: (id) => ext.deleteServer(id),
 
   attach: (input) => files.attach(input),
 
@@ -194,13 +200,14 @@ const handlers: Handlers = {
   },
 
   change: (id) => {
-    const { path, diff, task, restored } = db.get('change', id)
+    const { path, diff, task, verified, restored } = db.get('change', id)
 
     return {
       id,
       path,
       diff,
       task,
+      verified,
       restored,
     }
   },
@@ -213,19 +220,17 @@ const reads = new Set<Method>([
   'usage',
   'codexQuota',
   'serverConfig',
+  'skillText',
+  'sourceThread',
   'import',
   'thread',
-  'catalog',
   'search',
-  'models',
   'preview',
   'change',
   'git',
   'files',
   'active',
-  'test',
   'attach',
-  'answer',
 ])
 
 async function dispatch<K extends Method>({ method, data }: Request<K>, path?: string) {
@@ -243,22 +248,11 @@ async function dispatch<K extends Method>({ method, data }: Request<K>, path?: s
 }
 
 async function handleCommand(data: WorkerCommand) {
-  if ('init' in data) {
-    const vault = new Vault(db, Buffer.from(data.init, 'base64'))
-
-    providers = new Providers(vault, emit)
-    ext = new Extensions(vault, (url) => post({ open: url }))
-    agents = new Agents(db, providers, ext, files, emit, (title, body) =>
-      post({ notification: { title, body } }),
-    )
-    post({ prefs: db.prefs, ready: true })
-
-    return
-  }
-
   if ('shutdown' in data) {
+    closing = true
+    ext.dispose()
     await agents.shutdown()
-    await ext.close()
+    await client.close()
     db.db.close()
     process.exit(0)
   }
@@ -289,3 +283,13 @@ port.on('message', ({ data }) => {
     process.exit(1)
   })
 })
+
+client.onDisconnect(() => {
+  // A failed startup stays on the Retry screen. Only reconnect an established server.
+  if (!connecting && !closing) {
+    void connect().catch(alert)
+  }
+})
+
+post({ prefs: db.prefs, ready: true })
+void connect().catch(alert)

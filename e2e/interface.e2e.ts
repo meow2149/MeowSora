@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures'
-import { writeFileSync, readFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 test('keeps the group draft and sidebar state while navigating settings in a narrow window', async ({
@@ -141,7 +141,9 @@ test('keeps the group draft and sidebar state while navigating settings in a nar
   const titleBarHeight = (await p.locator('main header').boundingBox())!.height
   const settings = p.getByRole('main', { name: 'Settings' })
 
-  for (const name of ['Tasks', 'Skills', 'MCP', 'Memory', 'Usage', 'Settings']) {
+  await expect(rail.getByRole('button', { name: /^(Tasks|Skills|MCP|Usage)$/ })).toHaveCount(0)
+
+  for (const name of ['Extensions', 'Memory', 'Settings']) {
     const target = destination(name)
     const title = name === 'Settings' ? 'General' : name
 
@@ -149,8 +151,8 @@ test('keeps the group draft and sidebar state while navigating settings in a nar
     await expect(target).toHaveAttribute('aria-current', 'page')
 
     await expect(
-      settings.getByRole('heading', {
-        level: 2,
+      p.getByRole('heading', {
+        level: name === 'Settings' ? 2 : 1,
         name: title,
         exact: true,
       }),
@@ -159,7 +161,7 @@ test('keeps the group draft and sidebar state while navigating settings in a nar
     await expect(rail.locator('[aria-current=page]')).toHaveCount(1)
 
     if (name === 'Memory') {
-      await settings.getByRole('combobox', { name: 'Scope' }).click()
+      await p.getByRole('combobox', { name: 'Scope' }).click()
       await p.keyboard.press('Home')
       await expect(p.locator('[data-slot=select-scroll-down-button]')).toBeVisible()
       await p.keyboard.press('End')
@@ -303,21 +305,83 @@ test('applies appearance changes immediately', async ({ desktop }) => {
   }
 })
 
-test('finds supported providers by their aliases', async ({ desktop }) => {
-  const { page: p } = desktop
+test('enabled skills and MCP servers are shared across bots through Extensions', async ({ desktop }) => {
+  const { page, data } = desktop
+  const folder = join(data, 'sample')
+  const search = page.getByRole('searchbox', { name: 'Search extensions' })
 
   function button(name: string) {
-    return p.getByRole('button', { name, exact: true })
+    return page.getByRole('button', { name, exact: true })
   }
 
-  const settings = p.getByRole('main', { name: 'Settings' })
+  mkdirSync(folder)
+  writeFileSync(
+    join(folder, 'SKILL.md'),
+    '---\nname: sample\ndescription: Sample instructions\n---\n# Sample',
+  )
 
-  await button('Settings').click()
-  await settings.getByRole('button', { name: 'Providers' }).click()
-  await p.getByLabel('Search providers').fill('ChatGPT')
-  await expect(settings.getByText('OpenAI', { exact: true })).toBeVisible()
-  await p.getByLabel('Search providers').fill('OpenAI')
-  await expect(button('OpenAI-compatible API')).toBeVisible()
+  await button('Extensions').click()
+  await page.getByPlaceholder('GitHub folder, SKILL.md URL or local folder').fill(folder)
+  await button('Install').click()
+  const toggle = page.getByRole('switch', { name: 'Enable sample' })
+
+  await expect(toggle).toBeChecked()
+  await expect(button('Assign to bots')).toHaveCount(0)
+  await search.fill('unrelated')
+  await expect(page.getByText('No matching extensions')).toBeVisible()
+  await search.clear()
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+  await button('Agents').click()
+
+  const input = page.getByLabel('Message', { exact: true })
+  const suggestion = page.getByRole('option', { name: '/sample' })
+
+  await input.fill('/sam')
+  await expect(suggestion).toHaveCount(0)
+  await button('Extensions').click()
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  await button('MCP').click()
+  await page.getByPlaceholder('Required for a single server').fill('demo')
+  await page.getByPlaceholder(/Paste a command/).fill(JSON.stringify({ command: 'echo', args: ['sample'] }))
+  await button('Save').click()
+  await expect(page.getByRole('switch', { name: 'Enable demo' })).toBeChecked()
+  await button('Refresh').click()
+  await button('Connect').click()
+  await expect(page.getByText('1 tools, 0 resources')).toBeVisible()
+  await button('Refresh').click()
+  await expect(page.getByText('1 tools, 0 resources')).toBeVisible()
+  await button('Agents').click()
+  await expect(suggestion).toBeVisible()
+  await input.fill('Review /sam')
+  await expect(suggestion).toHaveCount(0)
+  await input.clear()
+  await button('Create').click()
+  await page.getByRole('menuitem', { name: 'New bot' }).click()
+  await page.getByPlaceholder('Bot name').fill('Tester')
+  await button('Create bot').click()
+  await page.getByPlaceholder('Message Tester…').fill('/sam')
+  await suggestion.click()
+  await button('Send').click()
+  await expect(page.getByRole('log').getByText('Reply 1')).toBeVisible()
+  expect(JSON.parse(desktop.turns()[0]).input).toContainEqual(
+    expect.objectContaining({ type: 'skill', name: 'sample' }),
+  )
+
+  await button('Create').click()
+  await page.getByRole('menuitem', { name: 'New group' }).click()
+  await page.getByPlaceholder('Group name').fill('Review')
+  await page.getByRole('dialog').getByText('Tester', { exact: true }).click()
+  await button('Create group').click()
+  await page.getByPlaceholder('Message Review…').fill('@Tester /sam')
+  await suggestion.click()
+  await expect(input).toHaveValue('@Tester /sample ')
+  await button('Send').click()
+  await expect(page.getByRole('log').getByText('Reply 2')).toBeVisible()
+  expect(JSON.parse(desktop.turns()[1]).input).toContainEqual(
+    expect.objectContaining({ type: 'skill', name: 'sample' }),
+  )
 })
 
 test('previews a chat archive and imports only after confirmation', async ({ desktop }) => {

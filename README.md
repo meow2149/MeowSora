@@ -19,8 +19,8 @@
 Download MeowSora from [GitHub Releases](https://github.com/meowsora/meowsora/releases).
 Choose the `.dmg` for a Mac with Apple silicon or the `.exe` for Windows x64.
 
-You don't need a MeowSora account. To start chatting, connect your preferred model service or run a model
-locally with [Ollama](https://ollama.com/download) or [LM Studio](https://lmstudio.ai/download).
+MeowSora includes the Codex engine. Sign in with ChatGPT in your browser to use the OpenAI models
+available to your account. You can use MeowSora whether or not the Codex app or CLI is installed.
 
 ## Features
 
@@ -34,15 +34,15 @@ work and review the changes in the same conversation.
 
 <p align="center"><em>In this example, Nova makes Escape clear the search box, Pip tests that the cursor stays in place, and Sora summarizes the result.</em></p>
 
-| What you can do                     | How it works                                                                                                                                    |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Work directly on a project**      | Choose a folder. Ask an assistant to find code, edit files, run commands, or test a change. Attach files and screenshots for context.           |
-| **Give assistants different roles** | Give each assistant its own instructions, model, and tools. Mix online and local models in one group.                                           |
-| **Split a task across a group**     | Let a coordinator assign work, let the app pick a specialist, or choose who replies with `@name`. Independent tasks can run in parallel.        |
-| **Review and control the work**     | Inspect commands, test output, and file changes in chat. Open **Tasks** to pause, resume, or stop work.                                         |
-| **Keep chats separate**             | Start several chats with the same assistant. Use **Memory** to save preferences for one assistant, a group, a project, or everyone.             |
-| **Add tools and instructions**      | Use **Skills** for reusable instructions and **MCP** to connect tools. Website browsing requires a Playwright MCP server you set up and assign. |
-| **Track model usage**               | See token usage by day and model in **Usage**, with cost estimates when pricing is available.                                                   |
+| What you can do                     | How it works                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| **Work directly on a project**      | Choose a folder. Ask an assistant to find code, edit files, run commands, or test a change. Attach files and screenshots for context. |
+| **Give assistants different roles** | Give each assistant its own instructions, OpenAI model, and reasoning effort.                                                         |
+| **Split work across a group**       | Choose a coordinator or address members directly with `@name`. Independent steps can run in parallel.                                 |
+| **Review and control the work**     | Inspect commands, test output, and file changes in chat. Send more instructions during a reply or stop it.                            |
+| **Keep chats separate**             | Start several chats with the same assistant. Scope a memory to an assistant, a group, a project, or everyone.                         |
+| **Add tools and instructions**      | Install Skills and connect MCP servers in **Extensions**. All assistants can use enabled extensions.                                  |
+| **Track model usage**               | Check **Settings → Usage** for token counts by day and model. The sidebar shows remaining account quota when available.               |
 
 ## Quick start
 
@@ -51,10 +51,8 @@ work and review the changes in the same conversation.
 > permissions, without asking before each action. The working folder sets where work starts. It does not
 > restrict access. Try a copy of a project first.
 
-1. Open MeowSora and click **Connect model**. Choose a provider, an OpenAI-compatible
-   API, Ollama, or LM Studio. For a local model, start its server first.
-2. Sign in or enter an API key if prompted. Select or enter a model ID and click **Test connection**.
-   Once the test succeeds, click **Save connection**.
+1. Open MeowSora and click **Sign in with ChatGPT**. Complete the sign-in in your browser.
+2. In **Settings → Account & model**, choose your default model and reasoning effort or keep the account defaults.
 3. Press **Esc** to return to Sora, your first assistant. Choose **Chat menu (⋯) → Change folder**
    and select your project. Try this request.
 
@@ -66,15 +64,20 @@ to hear from both.
 
 ## Data and privacy
 
-MeowSora keeps chats, attachments, tasks, memories, and settings on your computer. Connected models and
-tools can receive your messages, relevant memories, and file contents. Review Skills and MCP servers before
-enabling them.
+The bundled Codex engine uses a dedicated MeowSora data directory for sign-in, configuration, and
+conversation history. It does not import your Codex profile. Each group member has a separate session.
+MeowSora stores the shared group conversation, searchable chat index, attachments, memories, and settings
+locally. Signing out leaves local data on this computer.
+
+OpenAI and the tools you use can receive messages, relevant memories, and file contents. Review Skills
+and MCP servers before enabling them. Use environment variable names for MCP secrets or sign in with
+the server's supported OAuth flow.
 
 <details>
 <summary>What can I export or restore?</summary>
 
 **Settings → Data → Export chat data** saves contacts, chat text, and memories. The file can contain
-instructions and local paths. It excludes credentials, attachments, tasks, usage, tool logs, connections,
+instructions and local paths. It excludes credentials, attachments, usage, tool logs,
 and extensions. Import previews the file and skips existing records.
 
 **View changes** lets you inspect and restore tracked edits. MeowSora preserves later edits to the same
@@ -99,7 +102,7 @@ and the [MeowSora code signing policy](docs/CODE_SIGNING.md).
 ## Help
 
 Switch between English and Simplified Chinese or change the theme in **Settings → General**.
-If a model stops responding, check its connection in **Settings → Providers**.
+If a model stops responding, refresh the available models in **Settings → Account & model**.
 To [report a problem](https://github.com/meowsora/meowsora/issues/new),
 include your operating system, app version, and steps to reproduce it. Remove private information first.
 
@@ -118,10 +121,10 @@ pnpm dev
 
 ## Credits and license
 
-MeowSora uses [Pi](https://github.com/earendil-works/pi) to run coding assistants and
+MeowSora uses [OpenAI Codex](https://github.com/openai/codex) to run coding assistants and
 [@meowsora/bloub](https://www.npmjs.com/package/@meowsora/bloub) for animated avatars.
 
 MeowSora is licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own
-licenses, including [Pi](resources/Pi-LICENSE.txt), [Bloub](resources/Bloub-LICENSE.txt), and
+licenses, including [Codex](resources/Codex-LICENSE.txt), [ripgrep](resources/Ripgrep-LICENSE.txt), [Bloub](resources/Bloub-LICENSE.txt), and
 [Lobe Icons](resources/LobeIcons-LICENSE.txt). Please label unofficial builds clearly and avoid implying
 project endorsement.

@@ -1,116 +1,129 @@
+import { unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test, expect } from './fixtures'
 
-test('OpenAI launches the system browser once, retains manual fallback, and releases the callback for retry', async ({
-  desktop,
-}) => {
-  const { app, page: p } = desktop
-
-  // Intercept the OS handoff. No real browser session or user credentials are needed.
-  await app.evaluate(({ shell }) => {
-    const state = globalThis as typeof globalThis & { authOrigins: string[] }
-
-    state.authOrigins = []
-    shell.openExternal = async (target) => {
-      state.authOrigins.push(new URL(target).origin)
-    }
-  })
-
-  function origins() {
-    return app.evaluate(() => (globalThis as typeof globalThis & { authOrigins: string[] }).authOrigins)
-  }
+test('ChatGPT sign-in supports cancellation, retry and persisted sessions', async ({ desktop }) => {
+  const { page } = desktop
 
   function button(name: string) {
-    return p.getByRole('button', { name, exact: true })
+    return page.getByRole('button', { name, exact: true })
   }
 
-  await button('Connect model').click()
+  await button('Settings').click()
+  await button('Account & model').click()
+  await expect(page.getByText('bot@example.com')).toBeVisible()
+  await expect(page.getByRole('button', { name: /Providers|API key/ })).toHaveCount(0)
+  await button('Sign out').click()
+  await expect(button('Sign in with ChatGPT')).toBeEnabled()
+  await expect(page.getByRole('combobox', { name: 'Model' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await button('Sign in with ChatGPT').click()
+  await expect(page.getByRole('status')).toContainText('in your browser')
+  await button('Cancel sign-in').click()
+  await button('Sign in with ChatGPT').click()
+  await expect(button('Cancel sign-in')).toBeVisible()
+  desktop.release('login')
+  await expect(button('Cancel sign-in')).toHaveCount(0)
 
-  await p
-    .getByRole('button', {
-      name: 'OpenAI ChatGPT subscription or API key',
-      exact: true,
-    })
-    .click()
+  const { page: restarted } = await desktop.restart()
 
-  for (let i = 1; i <= 2; i++) {
-    await button('Sign in with ChatGPT').click()
-    await expect(button('Open browser')).toBeVisible()
-    await expect(p.getByLabel('Authorization response')).toBeHidden()
-    await p.getByText(/Browser didn’t return/).click()
-    await expect(p.getByLabel('Authorization response')).toBeVisible()
-    await expect(button('Submit callback')).toBeDisabled()
-    expect(await origins()).toEqual(Array(i).fill('https://auth.openai.com'))
-    await button('Cancel sign-in').click()
-    await expect(button('Sign in with ChatGPT')).toBeEnabled()
-  }
+  await restarted.getByRole('button', { name: 'Settings' }).click()
+  await restarted.getByRole('button', { name: 'Account & model' }).click()
+  await expect(restarted.getByText('bot@example.com')).toBeVisible()
+})
 
-  await expect(p.getByText(/requires a device ID|port 1455 is in use/i)).toHaveCount(0)
+test('model defaults and bot overrides offer only supported thinking levels', async ({ desktop }) => {
+  const { page } = desktop
+  const model = page.getByRole('combobox', { name: 'Model', exact: true })
+  const thinking = page.getByRole('combobox', { name: 'Thinking level', exact: true })
+
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: 'Account & model' }).click()
+  await expect(model).toHaveText('Default · GPT Test')
+  await thinking.click()
+  await page.getByRole('option', { name: 'high', exact: true }).click()
+  await expect(thinking).toHaveText('high')
+  await page.getByRole('button', { name: 'Agents', exact: true }).click()
+  await page.getByRole('button', { name: 'Chat menu' }).click()
+  await page.getByRole('menuitem', { name: 'Bot settings' }).click()
+  await expect(thinking).toHaveText('Default · high')
+  await model.click()
+  await page.getByRole('option', { name: 'GPT Small', exact: true }).click()
+  await expect(thinking).toHaveText('Default · low')
+  await expect(page.getByRole('listbox')).toHaveCount(0)
+  await thinking.click()
+  await expect(page.getByRole('option', { name: 'low', exact: true })).toBeVisible()
+  await expect(page.getByRole('option', { name: 'high' })).toHaveCount(0)
+  await page.getByRole('option', { name: 'low', exact: true }).click()
+  await expect(thinking).toHaveText('low')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await page.getByLabel('Message', { exact: true }).fill('Which model?')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect(page.getByRole('log').getByText('Reply 1')).toBeVisible()
+  expect(JSON.parse(desktop.turns()[0])).toMatchObject({ model: 'gpt-small', effort: 'low' })
 })
 
 test('the Codex rail indicator distinguishes exhausted limits from unavailable data', async ({
   desktop,
 }) => {
-  const { app, page: p } = desktop
-  const ring = p.getByRole('button', { name: /^Codex quota/ })
+  const { data, page } = desktop
+  const ring = page.getByRole('button', { name: /^Codex quota/ })
+  const file = join(data, 'quota')
 
-  await expect(p.getByRole('button', { name: 'Settings', exact: true })).toBeVisible()
-  await expect(ring).toHaveCount(0)
-
-  const initial = await p.evaluate(() => window.meowsora.call('snapshot', null))
-
-  initial.connections.push({
-    id: 'subscription',
-    provider: 'openai-codex',
-    name: 'Codex',
-    baseUrl: '',
-    models: ['example'],
-    auth: 'oauth',
-    window: 8192,
-    vision: false,
-  })
-
-  // Supply only normalized account data in this isolated instance, without real sign-in.
-  await app.evaluate(({ ipcMain }, snapshot) => {
-    const responses = [
-      [
-        {
-          remaining: 86,
-          seconds: 18000,
-          resetsAt: Date.now() + 600000,
-        },
-        { remaining: 32, seconds: 604800 },
-      ],
-      [{ remaining: 0, seconds: 18000 }],
-    ]
-
-    ipcMain.removeHandler('request')
-
-    ipcMain.handle('request', (_event, method) => {
-      if (method === 'snapshot') {
-        return { value: snapshot }
-      }
-      if (method === 'codexQuota') {
-        return { value: responses.shift() ?? [] }
-      }
-
-      return { value: [] }
-    })
-  }, initial)
-
-  await p.reload()
   await expect(ring).toHaveAccessibleName(/32% left/)
   await expect(ring.locator('circle').last()).toHaveAttribute('stroke-dasharray', '32 100')
   await ring.focus()
 
-  const tip = p.getByRole('tooltip')
+  const tip = page.getByRole('tooltip')
 
   await expect(tip).toContainText('5 hours')
   await expect(tip).toContainText('86% left')
   await expect(tip).toContainText('1 week')
   await expect(tip).toContainText('Resets')
+  writeFileSync(file, 'empty')
   await ring.click()
   await expect(ring).toHaveAccessibleName(/0% left/)
   await expect(ring.locator('circle')).toHaveCount(1)
+  writeFileSync(file, 'unavailable')
   await ring.click()
   await expect(ring).toHaveCount(0)
+})
+
+test('an empty model list leaves refresh and sign-out accessible', async ({ desktop }) => {
+  const { page } = desktop
+  const refresh = page.getByRole('button', { name: 'Refresh models' })
+
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: 'Account & model' }).click()
+  await expect(page.getByRole('combobox', { name: 'Model' })).toBeVisible()
+  desktop.release('no-models')
+  await refresh.click()
+  await expect(page.getByRole('alert')).toContainText('Could not load OpenAI models.')
+  await expect(page.getByText('bot@example.com')).toBeVisible()
+  await expect(refresh).toBeEnabled()
+  await expect(page.getByRole('combobox', { name: 'Model' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled()
+})
+
+test('changing ChatGPT workspaces clears the open memory editor without deleting saved memories', async ({
+  desktop,
+}) => {
+  const { page } = desktop
+  const editor = page.getByPlaceholder(/What should/)
+  const note = page.getByText('Personal workspace note', { exact: true })
+
+  await page.getByRole('button', { name: 'Memory', exact: true }).click()
+  await editor.fill('Personal workspace note')
+  await page.getByRole('button', { name: 'Add memory' }).click()
+  await expect(note).toBeVisible()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(editor).toHaveValue('Personal workspace note')
+  desktop.release('other-workspace')
+  await page.evaluate(() => window.meowsora.call('refreshCodex', null))
+  await expect(note).toHaveCount(0)
+  await expect(editor).toHaveValue('')
+  unlinkSync(join(desktop.data, 'other-workspace'))
+  await page.evaluate(() => window.meowsora.call('refreshCodex', null))
+  await expect(note).toBeVisible()
 })

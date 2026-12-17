@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest'
 import { newProfile } from '../src/shared/schema'
-import { routeMessage, parseMentions } from '../src/shared/routing'
+import { routeMessage, parseMentions, skillToken } from '../src/shared/routing'
 
 it('routes an unaddressed group message to its lead and honors explicit mentions', () => {
   const sora = { ...newProfile(), name: 'Sora' }
@@ -17,14 +17,14 @@ it('routes an unaddressed group message to its lead and honors explicit mentions
   expect(routeMessage(group, bots, '@Sora test').recipients).toEqual([sora])
 })
 
-it('prioritizes mentions over quoted members and only routes unaddressed requests automatically', () => {
+it('prioritizes mentions over quoted members and defaults to the coordinator', () => {
   const lead = { ...newProfile(), name: 'Sora' }
   const expert = { ...newProfile(), name: 'Nova' }
   const bots = [lead, expert]
 
   const group = {
     ...newProfile('group'),
-    mode: 'Auto' as const,
+    mode: 'Coordinator' as const,
     lead: lead.id,
     members: [lead.id, expert.id],
   }
@@ -33,15 +33,12 @@ it('prioritizes mentions over quoted members and only routes unaddressed request
 
   expect(routeMessage(group, bots, '@Sora check', reply)).toMatchObject({
     recipients: [lead],
-    automatic: false,
   })
   expect(routeMessage(group, bots, 'check', reply)).toMatchObject({
     recipients: [expert],
-    automatic: false,
   })
   expect(routeMessage(group, bots, 'check', { bot: '' })).toMatchObject({
     recipients: [lead],
-    automatic: true,
   })
 })
 
@@ -89,4 +86,25 @@ it('does not dispatch mailboxes, links, code or partial names to group members',
   ])
 
   expect(parseMentions([], draft).ranges).toEqual([])
+})
+
+it('matches skill commands only at the start or directly after leading group mentions', () => {
+  const members = [
+    { ...newProfile(), name: 'Code Reviewer' },
+    { ...newProfile(), name: 'Sora' },
+  ]
+
+  for (const prefix of ['', '  ', '@everyone ', '@Code Reviewer @Sora ', '@Sora\n']) {
+    expect(skillToken(members, prefix + '/proof check')).toEqual({
+      name: 'proof',
+      end: prefix.length + '/proof'.length,
+    })
+  }
+
+  expect(skillToken(members, '@Sora /')).toEqual({ name: '', end: 7 })
+  expect(skillToken([], '@Sora /proof')).toBeUndefined()
+
+  for (const draft of ['@Unknown /proof', 'Check @Sora /proof', '@Sora look /proof', '@Sora `/proof`']) {
+    expect(skillToken(members, draft)).toBeUndefined()
+  }
 })

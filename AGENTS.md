@@ -262,7 +262,7 @@ A refactor that preserves observable behavior should normally leave the tests un
 
 ### Reliable Fixtures and Assertions
 
-- Reuse [temporary stores](tests/fixtures.ts), the [local model endpoint](tests/local-api.ts), and the
+- Reuse [temporary stores](tests/fixtures.ts), the [Codex test server](e2e/codex-fixture.mjs), and the
   [Electron fixture](e2e/fixtures.ts). Use isolated data and test projects. Never depend on personal accounts,
   real credentials, a live model, or another test's execution order.
 - Keep fixture data small. Exercise real application logic and simulate external services at their boundaries.

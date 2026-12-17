@@ -1,546 +1,514 @@
-import { createMcpExtension, loadSkillsFromDir } from '@earendil-works/pi-coding-agent'
-import type { McpServerEntry } from '@earendil-works/pi-coding-agent'
-import {
-  McpClient,
-  StdioTransport,
-  StreamableHttpTransport,
-  validateMcpServerConfig,
-} from '@earendil-works/pi-mcp'
-import {
-  createMcpAuthProvider,
-  completeMcpSignIn,
-  startMcpSignIn,
-  listenForLoopbackSignIn,
-  waitForLoopbackSignIn,
-} from '@earendil-works/pi-mcp/oauth'
-import type { McpOAuthServerStore, McpOAuthState } from '@earendil-works/pi-mcp/oauth'
-import { join, resolve, relative, sep } from 'node:path'
-import { cp, mkdir, rm, writeFile, stat } from 'node:fs/promises'
-import { version } from '../../package.json'
-import { uid, scrub } from './store'
-import { exec } from './workspace'
-import type { Vault } from './providers'
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { mkdtemp, readFile, rename, rm } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { z } from 'zod'
 import type { Request } from '../shared/ipc'
-import type { Server } from '../shared/schema'
+import type { Skill } from '../shared/schema'
+import type { CodexClient } from './codex/client'
+import { change, editsFor, publicConfig } from './mcp-config'
+import type { Config, Edit } from './mcp-config'
+import { stageSkill } from './skills'
+import { uid } from './store'
+import type { Store } from './store'
 
-type Config = Record<string, unknown>
+type Client = Pick<CodexClient, 'request' | 'onNotification' | 'onDisconnect'>
+type Login = { name: string; finish: (success: boolean) => void }
 
-function isConfig(value: unknown): value is Config {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function oauthSettings(value?: { authServerMetadataUrl?: string } | boolean) {
-  if (typeof value !== 'object') {
-    return {}
-  }
-
-  return {
-    ...value,
-    authServerMetadataUrl: value.authServerMetadataUrl ? new URL(value.authServerMetadataUrl) : undefined,
-  }
-}
-
-// Only project non-credential runtime fields into the renderer. Opaque values
-// never make the round trip and are merged back by key in the worker.
-function publicConfig(raw: Config) {
-  const exposed: Config = {}
-
-  for (const [key, value] of Object.entries(raw)) {
-    if (['command', 'cwd', 'type', 'enabled', 'timeout', 'transport'].includes(key)) {
-      exposed[key] = value
-    } else if (key === 'url' && typeof value === 'string') {
-      const url = new URL(value)
-
-      exposed.url =
-        url.username || url.password || url.search || url.hash || scrub(value) !== value ? '' : value
-    } else if (key === 'args' && Array.isArray(value)) {
-      exposed[key] = value.map((arg, i) =>
-        typeof arg === 'string' &&
-        !/key|token|pass|secret|authorization|bearer|https?:|=/.test(arg.toLowerCase()) &&
-        !(i > 0 && value[i - 1].startsWith('-')) &&
-        scrub(arg) === arg &&
-        /^(?:--?[\w-]+|[./\w@-]+\.(?:mjs|js|ts|py)|@[\w/-]+|[a-z-]+)$/.test(arg)
-          ? arg
-          : '',
-      )
-    } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-      exposed[key] = Object.fromEntries(Object.keys(value).map((k) => [k, '']))
-    } else if (typeof value === 'boolean' || typeof value === 'number') {
-      exposed[key] = value
-    } else {
-      exposed[key] = ''
-    }
-  }
-
-  return exposed
-}
-
-function mergeConfig(old: Config, edit: Config) {
-  const mask = publicConfig(old)
-
-  function restore(value: unknown, hidden: unknown, original: unknown): unknown {
-    if (value === '' && hidden === '') {
-      return original
-    }
-    if (Array.isArray(value) && Array.isArray(hidden) && Array.isArray(original)) {
-      return value.map((v, i) => restore(v, hidden[i], original[i]))
-    }
-
-    if (isConfig(value) && isConfig(hidden) && isConfig(original)) {
-      return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [key, restore(item, hidden[key], original[key])]),
-      )
-    }
-
-    return value
-  }
-
-  const result = Object.fromEntries(
-    Object.entries(edit).map(([key, value]) => [key, restore(value, mask[key], old[key])]),
-  )
-
-  if (
-    (old.command !== result.command || old.url !== result.url) &&
-    JSON.stringify(mask) !== JSON.stringify(old)
-  ) {
-    throw Error('Use a new server for a different destination when credentials are saved.')
-  }
-
-  return result
-}
+const invalidSkill = 'Invalid SKILL.md. Check its name and description.'
+const unavailable = 'The server configuration is unavailable.'
+const loginTimeoutSeconds = 180
+const skillList = z.object({
+  data: z
+    .array(
+      z.object({
+        skills: z.array(
+          z.object({
+            path: z.string(),
+            name: z.string(),
+            description: z.string(),
+            enabled: z.boolean(),
+          }),
+        ),
+      }),
+    )
+    .min(1),
+})
+const layers = z.object({
+  layers: z.array(
+    z.object({
+      name: z.object({ type: z.string(), profile: z.string().nullish() }),
+      version: z.string(),
+      config: z.object({
+        mcp_servers: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+      }),
+    }),
+  ),
+})
+const inventory = z.object({
+  data: z.array(
+    z.object({
+      name: z.string(),
+      runtimeStatus: z.string().nullable(),
+      serverInfo: z.object({}).nullable(),
+      toolsError: z.string().nullish(),
+      tools: z.record(z.string(), z.unknown()),
+      resources: z.array(z.object({ name: z.string() })),
+      authStatus: z.string(),
+    }),
+  ),
+})
+const authorization = z.object({
+  loginId: z.string().min(1),
+  authorizationUrl: z.url({ protocol: /^https?$/ }),
+})
+const completed = z.object({ name: z.string(), loginId: z.string(), success: z.boolean() })
 
 class Extensions {
-  constructor(
-    private vault: Vault,
-    private open: (url: string) => void,
-  ) {}
+  private readonly root: string
+  private readonly unsubscribe: () => void
+  private readonly disconnect: () => void
+  private readonly logins = new Map<string, Login>()
+  private pending = Promise.resolve()
+  private disposed = false
+  private rootsRegistered = false
+  private serverConfigs: Record<string, Config> = {}
 
-  get db() {
-    return this.vault.db
+  constructor(
+    private db: Store,
+    private client: Client,
+    private open: (url: string) => void,
+  ) {
+    this.root = join(realpathSync(db.dir), 'skills')
+    mkdirSync(this.root, { recursive: true })
+    this.disconnect = client.onDisconnect(() => this.resetRuntime())
+    this.unsubscribe = client.onNotification((method, params) => {
+      if (method !== 'mcpServer/oauthLogin/completed') {
+        return
+      }
+
+      const event = completed.safeParse(params)
+
+      if (event.success) {
+        const login = this.logins.get(event.data.loginId)
+
+        if (login?.name === event.data.name) {
+          login.finish(event.data.success)
+        }
+      }
+    })
   }
 
-  private clients = new Map<string, McpClient>()
-  private refresh = new Map<string, Promise<unknown>>()
+  dispose() {
+    if (this.disposed) {
+      return
+    }
 
-  private store(id: string): McpOAuthServerStore {
-    return {
-      load: () => this.vault.get<McpOAuthState>('oauth:' + id),
+    this.disposed = true
+    this.unsubscribe()
+    this.disconnect()
+    this.resetRuntime()
+  }
 
-      save: (value) => this.vault.set('oauth:' + id, value),
+  private resetRuntime() {
+    this.rootsRegistered = false
+    this.serverConfigs = {}
+    this.db.batch(() => this.db.resetServerConnections())
 
-      withRefreshLock: async (fn) => {
-        const current = (this.refresh.get(id) ?? Promise.resolve()).catch(() => undefined).then(fn)
+    for (const login of this.logins.values()) {
+      login.finish(false)
+    }
+  }
 
-        this.refresh.set(id, current)
+  // Both catalogs share the engine's config.toml. Keep each read, mutation and
+  // cache refresh together. A rejected operation must leave the queue usable.
+  private update<T>(run: () => Promise<T>) {
+    const result = this.pending.then(run)
 
-        try {
-          return await current
-        } finally {
-          if (this.refresh.get(id) === current) {
-            this.refresh.delete(id)
+    this.pending = result.then(
+      () => undefined,
+      () => undefined,
+    )
+
+    return result
+  }
+
+  refresh() {
+    return this.update(async () => {
+      await this.registerRoot()
+
+      const [skills, layer] = await Promise.all([this.listSkills(), this.config()])
+
+      this.db.batch(() => {
+        for (const old of this.db.all('skill')) {
+          if (!skills.some((s) => s.id === old.id)) {
+            this.db.remove('skill', old.id)
           }
         }
-      },
+
+        for (const skill of skills) {
+          this.db.put('skill', skill)
+        }
+
+        this.cacheServers(layer.servers)
+      })
+    })
+  }
+
+  private async registerRoot() {
+    this.checkRoot()
+
+    if (!this.rootsRegistered) {
+      await this.client.request('skills/extraRoots/set', { extraRoots: [this.root] })
+      this.rootsRegistered = true
     }
+  }
+
+  private checkRoot() {
+    if (realpathSync(this.root) !== this.root) {
+      throw Error('Invalid skill path.')
+    }
+  }
+
+  private skillFile(id: string) {
+    this.checkRoot()
+
+    const dir = join(this.root, id)
+    const path = join(dir, 'SKILL.md')
+
+    if (!z.uuid().safeParse(id).success || realpathSync(path) !== path) {
+      throw Error('Invalid skill path.')
+    }
+
+    const file = lstatSync(path)
+
+    if (!file.isFile() || file.nlink !== 1) {
+      throw Error('Invalid skill path.')
+    }
+
+    return path
+  }
+
+  async skillText(id: string) {
+    this.db.get('skill', id)
+
+    return readFile(this.skillFile(id), 'utf8')
+  }
+
+  private async listSkills() {
+    const response = await this.client.request('skills/list', {
+      cwds: [this.db.workspace],
+      forceReload: true,
+    })
+    const list = skillList.parse(response)
+    const result: Skill[] = []
+
+    // Codex also discovers system, project and plugin skills. Only manage folders
+    // installed in our own root, even when names match skills from other scopes.
+    for (const { path, name, description, enabled } of list.data[0].skills) {
+      const dir = dirname(path)
+      const id = basename(dir)
+
+      if (dirname(dir) !== this.root || !z.uuid().safeParse(id).success || path !== this.skillFile(id)) {
+        continue
+      }
+
+      result.push({
+        id,
+        path: dir,
+        name,
+        description,
+        enabled,
+        source: this.db.find('skill', id)?.source ?? dir,
+      })
+    }
+
+    return result
   }
 
   async install(source: string, oldId?: string) {
-    const id = uid()
-    const root = join(this.db.dir, 'Skills', id)
-
-    await mkdir(root, { recursive: true })
+    const id = oldId || uid()
+    const staging = await mkdtemp(join(dirname(this.root), '.install-'))
+    let keepBackup = false
 
     try {
-      if (/^https?:/.test(source)) {
-        const url = new URL(source)
+      const staged = await stageSkill(source, staging)
 
-        if (url.username || url.password || url.search) {
-          throw Error('Use a public URL without credentials.')
+      return await this.update(async () => {
+        await this.registerRoot()
+
+        const destination = join(this.root, id)
+        const backup = join(staging, 'previous')
+
+        if (oldId) {
+          this.db.get('skill', oldId)
+          await rename(dirname(this.skillFile(oldId)), backup)
+          keepBackup = true
         }
 
-        if (url.hostname === 'github.com') {
-          const [, owner, repo, mode, branch, ...rest] = url.pathname.split('/')
+        let installed = false
 
-          if (!owner || !repo || (mode && !['tree', 'blob'].includes(mode))) {
-            throw Error('Choose a GitHub skill folder.')
+        try {
+          await rename(staged, destination)
+          installed = true
+
+          // Use the engine's parser so a successful install is usable in chats.
+          const skills = await this.listSkills()
+          const skill = skills.find((s) => s.id === id)
+
+          if (!skill) {
+            throw Error(invalidSkill)
+          }
+          if (this.db.all('skill').some((s) => s.id !== id && s.name === skill.name)) {
+            throw Error('This skill is already installed.')
           }
 
-          const folder = resolve(
-            root,
-            'repo',
-            ...(mode === 'blob' ? rest.slice(0, -1) : rest).map(decodeURIComponent),
-          )
+          this.db.put('skill', { ...skill, source })
+          keepBackup = false
 
-          if (relative(join(root, 'repo'), folder).startsWith('..')) {
-            throw Error('Invalid skill path.')
+          return skill.name
+        } catch (error) {
+          if (installed) {
+            await rename(destination, staged)
+          }
+          if (oldId) {
+            await rename(backup, destination)
+            keepBackup = false
           }
 
-          await exec(
-            'git',
-            [
-              'clone',
-              '--depth=1',
-              ...(branch ? ['--branch', branch] : []),
-              '--',
-              'https://github.com/' + owner + '/' + repo,
-              join(root, 'repo'),
-            ],
-            {
-              env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-              timeout: 90000,
-            },
-          )
+          await this.listSkills()
 
-          await rm(join(root, 'repo', '.git'), { recursive: true, force: true })
-
-          const found = loadSkillsFromDir({ dir: folder, source: 'local' }).skills
-
-          if (found.length !== 1) {
-            throw Error('Use the URL of a single folder containing SKILL.md.')
-          }
-
-          await cp(found[0].baseDir, join(root, 'skill'), { recursive: true, verbatimSymlinks: true })
-          await rm(join(root, 'repo'), { recursive: true, force: true })
-        } else {
-          const response = await fetch(url, { signal: AbortSignal.timeout(15000) })
-
-          if (!response.ok) {
-            throw Error('Cannot download skill (HTTP ' + response.status + ').')
-          }
-
-          await mkdir(join(root, 'skill'))
-          await writeFile(join(root, 'skill', 'SKILL.md'), await response.text())
+          throw error
         }
-      } else {
-        if (!(await stat(source)).isDirectory() || resolve(root).startsWith(resolve(source) + sep)) {
-          throw Error('Select a folder containing SKILL.md.')
-        }
-
-        await stat(join(source, 'SKILL.md'))
-        await cp(source, join(root, 'skill'), {
-          recursive: true,
-          filter: (p) => !p.endsWith(sep + '.git'),
-        })
-      }
-
-      const path = join(root, 'skill')
-      const skill = loadSkillsFromDir({ dir: path, source: 'local' }).skills[0]
-
-      if (!skill) {
-        throw Error('Invalid SKILL.md. Check its name and description.')
-      }
-
-      const previous = oldId ? this.db.get('skill', oldId) : undefined
-
-      if (this.db.all('skill').some((s) => s.id !== oldId && s.name === skill.name)) {
-        throw Error('This skill is already installed.')
-      }
-
-      this.db.put('skill', {
-        id: oldId || id,
-        path,
-        name: skill.name,
-        description: skill.description,
-        enabled: previous?.enabled ?? true,
-        source,
       })
-
-      if (previous) {
-        // The new skill is already in use. Cleanup must not roll back its files.
-        await rm(previous.path, { recursive: true, force: true }).catch(() => {
-          console.warn('Could not remove the replaced skill folder.')
-        })
+    } finally {
+      // Preserve the previous copy if the OS blocked the rollback itself.
+      if (!keepBackup) {
+        await rm(staging, { recursive: true, force: true })
       }
-
-      return skill.name
-    } catch (error) {
-      await rm(root, { recursive: true, force: true })
-
-      if (
-        error instanceof Error &&
-        'code' in error &&
-        error.code === 'ENOENT' &&
-        'path' in error &&
-        error.path === 'git'
-      ) {
-        throw Error('Install Git before adding or updating skills from GitHub repositories.', {
-          cause: error,
-        })
-      }
-
-      throw error
     }
   }
 
-  async removeSkill(id: string) {
-    const skill = this.db.get('skill', id)
+  removeSkill(id: string) {
+    return this.update(async () => {
+      const skill = this.db.get('skill', id)
+      const path = this.skillFile(id)
 
-    if (skill.path.startsWith(join(this.db.dir, 'Skills') + sep)) {
-      await rm(skill.path, { recursive: true, force: true })
-    }
+      await rm(dirname(path), { recursive: true })
+      this.db.remove('skill', id)
 
-    this.db.remove('skill', id)
-  }
-
-  private storedConfig(id: string) {
-    this.db.get('server', id)
-
-    const config = this.vault.get<unknown>('server:' + id)
-
-    if (!isConfig(config)) {
-      throw Error('The server configuration is unavailable.')
-    }
-
-    return config
-  }
-
-  serverConfig(id: string) {
-    return JSON.stringify(publicConfig(this.storedConfig(id)), null, 2)
-  }
-
-  async server(data: Request<'server'>['data']) {
-    const raw: unknown = JSON.parse(data.config)
-
-    if (!isConfig(raw)) {
-      throw Error('Enter a valid MCP server configuration.')
-    }
-
-    const entries = Object.hasOwn(raw, 'mcpServers') ? raw.mcpServers : { [data.name]: raw }
-
-    if (!isConfig(entries) || !Object.keys(entries).length) {
-      throw Error('Enter a valid MCP server configuration.')
-    }
-    if (data.id && Object.keys(entries).length !== 1) {
-      throw Error('Edit one server at a time.')
-    }
-
-    // Validate every entry before stopping a server or writing credentials.
-    const previous = data.id ? this.storedConfig(data.id) : undefined
-    const servers = this.db.all('server')
-
-    const configs = Object.entries(entries).map(([name, edit]) => {
-      if (!/^[\w-]+$/.test(name)) {
-        throw Error('Use a server name with letters, digits, underscores or hyphens.')
-      }
-      if (!isConfig(edit)) {
-        throw Error('Enter a valid MCP server configuration.')
-      }
-      if (servers.some((server) => server.name === name && server.id !== data.id)) {
-        throw Error('Server name already in use.')
+      if (!skill.enabled) {
+        // Returning to the default removes the deleted path from skills.config.
+        await this.client.request('skills/config/write', { path, enabled: true })
       }
 
-      const config = previous ? mergeConfig(previous, edit) : edit
-      const validated = validateMcpServerConfig(name, config)
-
-      if (validated.kind === 'invalid') {
-        throw Error(validated.error)
-      }
-
-      return {
-        name,
-        config,
-        transport: validated.kind,
-      }
+      await this.listSkills()
     })
+  }
 
-    for (const { name, config, transport } of configs) {
-      const id = data.id || uid()
+  toggleSkill(id: string) {
+    return this.update(async () => {
+      const skill = this.db.get('skill', id)
+      const result = await this.client.request('skills/config/write', {
+        path: this.skillFile(id),
+        enabled: !skill.enabled,
+      })
+      const { effectiveEnabled } = z.object({ effectiveEnabled: z.boolean() }).parse(result)
 
-      if (data.id) {
-        await this.stop(id)
+      this.db.put('skill', { ...skill, enabled: effectiveEnabled })
+    })
+  }
+
+  private async config() {
+    const result = await this.client.request('config/read', { includeLayers: true })
+    const parsed = layers.safeParse(result)
+    const layer =
+      parsed.success && parsed.data.layers.find(({ name }) => name.type === 'user' && !name.profile)
+
+    // The merged config can include managed or project servers. Never edit those
+    // or copy them into the app's user layer.
+    if (!layer) {
+      throw Error(unavailable)
+    }
+
+    return {
+      version: layer.version,
+      servers: layer.config.mcp_servers ?? {},
+    }
+  }
+
+  private cacheServers(servers: Record<string, Config>) {
+    for (const server of this.db.all('server')) {
+      if (!Object.hasOwn(servers, server.id)) {
+        this.db.remove('server', server.id)
       }
-      if (!previous || previous.url !== config.url) {
-        this.db.remove('secret', 'oauth:' + id)
-      }
+    }
 
-      this.vault.set('server:' + id, config)
+    for (const [name, raw] of Object.entries(servers)) {
+      // Listing inventory starts stdio servers. Preserve the last explicit
+      // connection result only while the engine and server config are unchanged.
+      if (isDeepStrictEqual(this.serverConfigs[name], raw)) {
+        continue
+      }
 
       this.db.put('server', {
+        id: name,
         name,
-        id,
-        transport,
-        enabled: this.db.find('server', id)?.enabled ?? true,
+        enabled: raw.enabled !== false,
+        transport: 'command' in raw ? 'stdio' : 'http',
         status: 'Disconnected',
         tools: [],
         resources: [],
       })
     }
+
+    this.serverConfigs = servers
   }
 
-  private config(server: Server) {
-    const validated = validateMcpServerConfig(server.name, this.vault.get('server:' + server.id))
+  async serverConfig(id: string) {
+    const { servers } = await this.config()
 
-    if (validated.kind === 'invalid') {
-      throw Error(validated.error)
+    if (!Object.hasOwn(servers, id)) {
+      throw Error(unavailable)
     }
 
-    return validated
+    return JSON.stringify(publicConfig(servers[id]), null, 2)
   }
 
-  private transport(server: Server, cwd: string) {
-    const transport = this.config(server)
+  private async write(edits: Edit[], expectedVersion: string) {
+    const response = await this.client.request('config/batchWrite', { edits, expectedVersion })
+    const { status } = z.object({ status: z.enum(['ok', 'okOverridden']) }).parse(response)
+    const { servers } = await this.config()
 
-    if (transport.kind === 'stdio') {
-      return new StdioTransport({
-        command: transport.config.command,
-        args: transport.config.args,
-        cwd: transport.config.cwd || cwd,
-        env: transport.config.env,
-        inheritEnv: true,
-      })
+    this.db.batch(() => this.cacheServers(servers))
+    await this.client.request('config/mcpServer/reload', {})
+
+    if (status === 'okOverridden') {
+      throw Error('Another configuration layer overrides this server.')
     }
+  }
 
-    const { url, headers, oauth } = transport.config
+  server(data: Request<'server'>['data']) {
+    return this.update(async () => {
+      const { servers, version } = await this.config()
 
-    return new StreamableHttpTransport({
-      url,
-      headers,
-      authProvider: headers?.Authorization
-        ? undefined
-        : createMcpAuthProvider({
-            store: this.store(server.id),
-            serverUrl: url,
-            settings: () => oauthSettings(oauth),
-            clientName: 'MeowSora',
-            onChallenge: () => {},
-          }),
+      await this.write(editsFor(data, servers), version)
     })
   }
 
-  async stop(id: string) {
-    const client = this.clients.get(id)
+  toggleServer(id: string) {
+    return this.update(async () => {
+      const { servers, version } = await this.config()
 
-    this.clients.delete(id)
-    await client?.close()
-    this.db.put('server', {
-      ...this.db.get('server', id),
-      status: 'Disconnected',
-    })
-  }
-
-  private async connect(server: Server) {
-    const { id } = server
-    const client = new McpClient({ name: 'MeowSora', version })
-
-    client.onClose(() => {
-      if (this.clients.get(id) === client) {
-        this.clients.delete(id)
-        this.db.put('server', {
-          ...this.db.get('server', id),
-          status: 'Disconnected',
-        })
+      if (!Object.hasOwn(servers, id)) {
+        throw Error(unavailable)
       }
+
+      const server = servers[id]
+
+      await this.write([change(id, { ...server, enabled: server.enabled === false })], version)
     })
+  }
 
-    try {
-      await client.connect(this.transport(server, this.db.workspace))
+  deleteServer(id: string) {
+    return this.update(async () => {
+      const { servers, version } = await this.config()
 
-      const tools = (await client.listTools().catch(() => [])).map((t) => t.name)
-      const resources = (await client.listResources().catch(() => [])).map((t) => t.uri)
+      if (!Object.hasOwn(servers, id)) {
+        throw Error(unavailable)
+      }
+
+      await this.write([change(id, null)], version)
+    })
+  }
+
+  test(id: string) {
+    return this.update(async () => {
+      const { servers } = await this.config()
+
+      this.db.batch(() => this.cacheServers(servers))
+
+      const server = this.db.get('server', id)
+
+      if (!server.enabled) {
+        throw Error('Enable the server before connecting.')
+      }
+
+      this.db.put('server', { ...server, status: 'Disconnected', tools: [], resources: [] })
+
+      const response = await this.client.request('mcpServerStatus/list', { serverName: id })
+
+      if (this.disposed || this.serverConfigs !== servers) {
+        throw Error(unavailable)
+      }
+
+      const item = inventory.parse(response).data.find((entry) => entry.name === id)
+
+      // App-scoped inventory reports a null runtimeStatus. Successful initialization
+      // still returns serverInfo, even for a server without any tools.
+      if (item?.authStatus === 'notLoggedIn' || item?.runtimeStatus === 'authenticationRequired') {
+        throw Error('Sign in to this MCP server first.')
+      }
+      if (
+        !item?.serverInfo ||
+        item.toolsError ||
+        (item.runtimeStatus && item.runtimeStatus !== 'connected')
+      ) {
+        throw Error('Could not connect to this MCP server.')
+      }
 
       this.db.put('server', {
         ...server,
-        enabled: true,
         status: 'Connected',
-        tools,
-        resources,
+        tools: Object.keys(item.tools),
+        resources: item.resources.map((resource) => resource.name),
       })
 
-      this.clients.set(id, client)
-    } catch (error) {
-      await client.close()
-
-      throw error
-    }
-  }
-
-  async test(id: string) {
-    await this.stop(id)
-
-    const server = this.db.get('server', id)
-
-    try {
-      await this.connect(server)
-    } catch (error) {
-      const transport = this.config(server)
-
-      if (transport.kind !== 'http' || !/authoriz|oauth|401|sign.in/i.test(String(error))) {
-        throw Error(scrub(String(error)))
-      }
-
-      const opts = {
-        store: this.store(id),
-        serverUrl: transport.config.url,
-        settings: oauthSettings(transport.config.oauth),
-      }
-
-      const { callback, redirectUrl } = await listenForLoopbackSignIn(opts)
-
-      try {
-        const input = {
-          ...opts,
-          redirectUrl,
-          clientName: 'MeowSora',
-        }
-
-        const authorization = await startMcpSignIn(input)
-
-        if (authorization.kind === 'redirect') {
-          this.open(String(authorization.authorizationUrl))
-
-          const response = await waitForLoopbackSignIn({
-            callback,
-            authorization,
-            signal: AbortSignal.timeout(180000),
-          })
-
-          await completeMcpSignIn({
-            ...input,
-            response,
-            authorization,
-          })
-        }
-      } finally {
-        await callback.close()
-      }
-
-      await this.connect(server)
-    }
-
-    return 'Connected to ' + server.name
-  }
-
-  extension(ids: string[]) {
-    const list = this.db.all('server').filter((s) => s.enabled && ids.includes(s.id))
-
-    const servers: McpServerEntry[] = list.map((s) => ({
-      name: s.name,
-      source: 'MeowSora',
-      config: {
-        ...this.config(s).config,
-        enabled: true,
-        exposure: 'direct',
-      },
-    }))
-
-    return createMcpExtension({
-      loadConfig: () => ({ servers, errors: [] }),
-
-      createTransport: (entry, cwd) => {
-        const server = list.find((server) => server.name === entry.name)
-
-        if (!server) {
-          throw Error('The server configuration is unavailable.')
-        }
-
-        return this.transport(server, cwd)
-      },
-      openUrl: this.open,
+      return 'Connected to ' + server.name
     })
   }
 
-  async close() {
-    await Promise.allSettled([...this.clients.values()].map((c) => c.close()))
+  async loginServer(id: string) {
+    const server = this.db.get('server', id)
+
+    if (!server.enabled || server.transport !== 'http') {
+      throw Error('Enable an HTTP server before signing in.')
+    }
+
+    const result = await this.client.request('mcpServer/oauth/login', {
+      name: id,
+      timeoutSecs: loginTimeoutSeconds,
+    })
+    const parsed = authorization.safeParse(result)
+
+    if (!parsed.success || this.disposed) {
+      throw Error('Could not start MCP sign-in.')
+    }
+
+    const { loginId, authorizationUrl } = parsed.data
+    const url = new URL(authorizationUrl)
+
+    if (url.username || url.password || this.logins.has(loginId)) {
+      throw Error('Could not start MCP sign-in.')
+    }
+
+    const login = Promise.withResolvers<boolean>()
+    const timeout = setTimeout(() => login.resolve(false), loginTimeoutSeconds * 1000)
+
+    this.logins.set(loginId, { name: id, finish: login.resolve })
+
+    try {
+      this.open(authorizationUrl)
+
+      if (!(await login.promise)) {
+        throw Error('MCP sign-in failed or timed out.')
+      }
+    } finally {
+      clearTimeout(timeout)
+      this.logins.delete(loginId)
+    }
+
+    await this.test(id)
   }
 }
 

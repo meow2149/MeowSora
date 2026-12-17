@@ -2,7 +2,7 @@ import { tr } from '@shared/i18n'
 import { useState } from 'react'
 import type { ComponentProps } from 'react'
 import { cn } from 'cn'
-import { Brain, FileDiff, FilePen, FileText, Pencil, Terminal, Users, WrapText, Wrench } from 'lucide-react'
+import { Brain, FileDiff, FilePen, Search, Pencil, Terminal, Users, WrapText, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Trace as Step } from '@shared/schema'
 import { Button } from '@/components/ui/button'
@@ -88,16 +88,15 @@ function Code({ lang, value, title, layout = 'default', failed = false }: CodePr
 }
 
 const tools: Record<string, ToolAction> = {
-  read: [FileText, 'Read', 'Reading', 'Read'],
+  web_search: [Search, 'Search', 'Searching', 'Searched'],
   edit: [FilePen, 'Edit', 'Editing', 'Edited'],
-  write: [FilePen, 'Write', 'Writing', 'Wrote'],
   delegate: [Users, 'Assign', 'Assigning', 'Assigned'],
   create_bot: [Users, 'Create', 'Creating', 'Created'],
   remember: [Brain, 'Save', 'Saving', 'Saved'],
 }
 
 function isShellTool(tool: string) {
-  return tool === 'bash' || tool === 'powershell'
+  return tool === 'shell'
 }
 
 function toolAction(tool: string): ToolAction {
@@ -112,13 +111,18 @@ function toolTarget(tool: string, args: Record<string, unknown>) {
   if (isShellTool(tool) && typeof args.command === 'string') {
     return args.command
   }
+  if (Array.isArray(args.paths)) {
+    return args.paths.join(', ')
+  }
   if (typeof args.path === 'string') {
     return args.path
   }
 
   switch (tool) {
+    case 'web_search':
+      return typeof args.query === 'string' ? args.query : tr('the web')
     case 'delegate':
-      return tr('group tasks')
+      return tr('group members')
     case 'remember':
       return tr('memory')
     case 'create_bot':
@@ -131,17 +135,6 @@ function toolTarget(tool: string, args: Record<string, unknown>) {
 function ToolInput({ step, args }: { step: Step; args: Record<string, unknown> }) {
   if (isShellTool(step.tool) && typeof args.command === 'string' && Object.keys(args).length === 1) {
     return <Code layout="compact" title={tr('Command')} lang={step.tool} value={args.command} />
-  }
-
-  if (step.tool === 'write' && typeof args.path === 'string' && typeof args.content === 'string') {
-    return (
-      <Code
-        layout="compact"
-        title={args.path}
-        lang={args.path.split('.').pop() || 'text'}
-        value={args.content}
-      />
-    )
   }
 
   return <Code layout="compact" title={tr('Input')} lang="json" value={step.input} />
@@ -222,7 +215,6 @@ function TraceStep({
   }
 
   const { icon, title, args } = toolDetails(step)
-  const changeId = step.change
   const failed = step.state === 'Failed'
   const progress = step.state === 'Running' ? 'running' : undefined
 
@@ -248,7 +240,7 @@ function TraceStep({
             value={step.output}
           />
         )}
-        {isShellTool(step.tool) && (
+        {(step.tracking || isShellTool(step.tool)) && (
           <p className="text-xs">
             {tr(step.tracking ?? 'No restorable snapshot was recorded for this command.')}
           </p>
@@ -265,11 +257,6 @@ function TraceStep({
             <span className="truncate">{change.path}</span>
           </Button>
         ))}
-        {changeId && (
-          <Button size="sm" variant="outline" onClick={() => showChange(changeId)}>
-            <FileDiff /> {tr('View changes')}
-          </Button>
-        )}
       </TraceCollapsibleContent>
     </TraceCollapsible>
   )
@@ -286,7 +273,7 @@ function ActivityTrace({
   status?: string
   showChange: (id: string) => void
 }) {
-  const busy = status && (status === 'Paused' || !steps?.some((step) => step.state === 'Running'))
+  const busy = status && !steps?.some((step) => step.state === 'Running')
 
   if (!steps?.length && !busy) {
     return null
@@ -298,11 +285,7 @@ function ActivityTrace({
         <TraceStep key={step.id} step={step} folder={folder} showChange={showChange} />
       ))}
       {busy && status && (
-        <ActivityLine
-          icon={status === 'Writing' ? Pencil : Brain}
-          title={tr(status)}
-          status={status === 'Paused' ? 'pending' : 'running'}
-        />
+        <ActivityLine icon={status === 'Writing' ? Pencil : Brain} title={tr(status)} status="running" />
       )}
     </Trace>
   )

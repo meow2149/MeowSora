@@ -1,10 +1,11 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import type { Store } from './store'
-import { scrub, uid } from './store'
-import { profile, memory } from '../shared/schema'
+import { memoryKey, scrub, uid } from './store'
+import { profile, memory, id as recordId } from '../shared/schema'
 import { z } from 'zod'
 
 type PendingImport = {
+  account: string
   id: string
   data: z.infer<typeof portable>
 }
@@ -16,25 +17,78 @@ const portable = z.object({
   memories: z.array(memory),
   threads: z.array(
     z.object({
-      id: z.string(),
+      id: recordId,
       title: z.string(),
-      owner: z.string(),
+      owner: recordId,
       time: z.number(),
     }),
   ),
   messages: z.array(
     z.object({
-      id: z.string(),
-      thread: z.string(),
+      id: recordId,
+      thread: recordId,
       time: z.number(),
       text: z.string(),
+      localOnly: z.literal(true).optional(),
       bot: z.string(),
       name: z.string(),
     }),
   ),
 })
 
-function createChatTransfer(db: Store) {
+function validateArchive(db: Store, data: PendingImport['data']) {
+  const profiles = new Map([...data.profiles, ...db.all('profile')].map((p) => [p.id, p]))
+  const threads = new Map(data.threads.map((t) => [t.id, t]))
+
+  if (
+    new Set(data.profiles.map((p) => p.id)).size !== data.profiles.length ||
+    threads.size !== data.threads.length ||
+    data.threads.some((thread) => !profiles.has(thread.owner)) ||
+    data.messages.some((message) => !threads.has(message.thread)) ||
+    data.profiles.some(
+      (p) =>
+        profiles.get(p.id)?.kind !== p.kind ||
+        (p.kind === 'group' &&
+          (!p.members.includes(p.lead) ||
+            p.members.length < 2 ||
+            new Set(p.members).size !== p.members.length ||
+            p.members.some((id) => profiles.get(id)?.kind !== 'bot'))),
+    )
+  ) {
+    throw Error('This file references missing chats or group members.')
+  }
+
+  // Imported messages have no Codex turn IDs. Appending them to an existing chat
+  // would make its visible history disagree with what the engine remembers.
+  for (const thread of db.all('thread')) {
+    threads.delete(thread.id)
+  }
+
+  return threads
+}
+
+// Match the store's content deduplication as well as archive IDs. An import
+// must not replace an existing preference or change whether it is pinned.
+function newMemories(db: Store, account: string, incoming: PendingImport['data']['memories']) {
+  const saved = db.memories(account)
+  const ids = new Set(saved.map((entry) => entry.id))
+  const keys = new Set(saved.map(memoryKey))
+
+  return incoming.filter((entry) => {
+    const key = memoryKey(entry)
+
+    if (ids.has(entry.id) || keys.has(key)) {
+      return false
+    }
+
+    ids.add(entry.id)
+    keys.add(key)
+
+    return true
+  })
+}
+
+function createChatTransfer(db: Store, identity: () => string) {
   // Keep the parsed archive until confirmation so a file change cannot alter the reviewed import.
   let pendingImport: PendingImport | undefined
 
@@ -43,13 +97,19 @@ function createChatTransfer(db: Store) {
       return action === 'import' ? null : ''
     }
 
+    const account = identity()
+
     if (action === 'export') {
       const snapshot = portable.parse({
         version: 1,
         profiles: db.all('profile'),
-        memories: db.all('memory'),
+        memories: db.memories(account),
         threads: db.all('thread'),
-        messages: db.all('message'),
+        messages: db
+          .all('message')
+          .map((message) =>
+            db.historyStatus(message) === 'published' ? message : { ...message, localOnly: true },
+          ),
       })
 
       const content = JSON.stringify(
@@ -66,38 +126,27 @@ function createChatTransfer(db: Store) {
     const data = portable.parse(JSON.parse(await readFile(path, 'utf-8')))
     const id = uid()
 
-    // Existing records win ID collisions both during validation and when the import is applied.
-    const knownProfiles = new Map([...data.profiles, ...db.all('profile')].map((p) => [p.id, p]))
-    const knownThreads = new Set([...db.all('thread'), ...data.threads].map((t) => t.id))
-
-    if (
-      data.threads.some((thread) => !knownProfiles.has(thread.owner)) ||
-      data.messages.some((message) => !knownThreads.has(message.thread)) ||
-      data.profiles.some(
-        (profile) =>
-          profile.kind === 'group' &&
-          (!profile.members.includes(profile.lead) ||
-            new Set(profile.members).size < 2 ||
-            profile.members.some((id) => knownProfiles.get(id)?.kind !== 'bot')),
-      )
-    ) {
-      throw Error('This file references missing chats or group members.')
+    if (data.memories.length && !account) {
+      throw Error('Sign in with ChatGPT to manage memories.')
     }
 
-    const counts = (['profiles', 'threads', 'messages', 'memories'] as const).map((k) => {
+    const incoming = validateArchive(db, data)
+    const messages = data.messages.filter((m) => incoming.has(m.thread))
+
+    const counts = (['profiles', 'threads', 'messages'] as const).map((k) => {
       const kind = (
         {
           profiles: 'profile',
           threads: 'thread',
           messages: 'message',
-          memories: 'memory',
         } as const
       )[k]
 
-      const seen = new Set(db.all(kind).map((x) => x.id))
+      const records = db.all(kind)
+      const seen = new Set(records.map((x) => x.id))
       const before = seen.size
 
-      for (const entry of data[k]) {
+      for (const entry of k === 'messages' ? messages : data[k]) {
         seen.add(entry.id)
       }
 
@@ -110,36 +159,39 @@ function createChatTransfer(db: Store) {
       }
     })
 
-    pendingImport = { id, data }
+    const memories = newMemories(db, account, data.memories)
 
-    return { id, counts }
+    pendingImport = { id, account, data: { ...data, messages, memories } }
+
+    return {
+      id,
+      counts: [
+        ...counts,
+        { label: 'memories', add: memories.length, skip: data.memories.length - memories.length },
+      ],
+    }
   }
 
   function applyImport(id: string) {
-    if (id !== pendingImport?.id) {
+    if (id !== pendingImport?.id || pendingImport.account !== identity()) {
       throw Error('Choose the import file again.')
     }
 
-    const { data } = pendingImport
+    const { data, account } = pendingImport
 
     pendingImport = undefined
 
     db.batch(() => {
-      // Imported contacts must not inherit access to local skills or servers through matching IDs.
+      const incoming = validateArchive(db, data)
+
       for (const p of data.profiles) {
         if (!db.find('profile', p.id)) {
-          db.put('profile', {
-            ...p,
-            skills: [],
-            servers: [],
-          })
+          db.put('profile', p)
         }
       }
 
-      for (const m of data.memories) {
-        if (!db.find('memory', m.id)) {
-          db.remember(m)
-        }
+      for (const m of newMemories(db, account, data.memories)) {
+        db.remember(account, m)
       }
 
       for (const t of data.threads) {
@@ -149,7 +201,7 @@ function createChatTransfer(db: Store) {
       }
 
       for (const m of data.messages) {
-        if (!db.find('message', m.id)) {
+        if (incoming.has(m.thread) && !db.find('message', m.id)) {
           db.put('message', { ...m, task: '' })
         }
       }
